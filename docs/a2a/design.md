@@ -19,6 +19,27 @@ the core rule that Push opens no inbound network port: Push only makes
 outbound HTTPS requests and polls for results. Exposing Push itself as an A2A
 server is a separate, later design (see [Later: Push as an A2A server](#later-push-as-an-a2a-server)).
 
+## Status
+
+The first slice is implemented as a standalone command, before named agents
+exist:
+
+```sh
+echo "Find recent work on X" | push a2a run https://research.example.com \
+  --token-env RESEARCHER_A2A_TOKEN --skill web-research --timeout 15m --json
+```
+
+It lives in `src/a2a.rs` and uses the reference SDK crates `a2a-lf` and
+`a2a-client-lf` behind a small `Remote` trait. It covers card resolution,
+transport negotiation (JSON-RPC, then HTTP+JSON), the poll loop, cancel on
+timeout, the state mapping table below, credential origin checks, and the
+JSON result. A local agent can already call it through its shell tool. The
+flags map one-to-one onto the agent configuration keys below. Delegation
+policy (allowlists, depth, worker slots), the invocation ledger, `push doctor`
+checks, and `runtime = "a2a"` arrive with named agents and will reuse this
+module unchanged. See the [CLI reference](../reference/cli.md) for the
+current command.
+
 ## How it works
 
 The user adds a remote agent to the catalog:
@@ -49,9 +70,9 @@ It then:
 1. Fetches and validates the Agent Card (cached for the lifetime of the
    invocation), selecting a supported interface: JSON-RPC first, then
    HTTP+JSON.
-2. Sends `SendMessage` with one text part and a fresh `contextId`,
-   requesting non-blocking behavior through the message configuration where
-   the server supports it.
+2. Sends `SendMessage` with one text part and a fresh `contextId`, setting
+   `configuration.returnImmediately` so the server returns the task without
+   waiting for it to finish.
 3. Polls `GetTask` with bounded backoff until the task reaches a terminal or
    interrupted state, or the agent timeout expires.
 4. On timeout or parent cancellation, sends a best-effort `CancelTask`.

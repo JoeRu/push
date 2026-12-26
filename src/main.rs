@@ -2,6 +2,7 @@
 //! macOS Messages database for new messages, sends each through a configured
 //! coding-agent backend, and texts the reply back.
 
+mod a2a;
 mod agent;
 mod approval;
 mod assistant;
@@ -51,6 +52,7 @@ Commands:
   job run <name>    Run an installed job
   job runs [name]   Show job run history
   job reviews [name]  Show schedule activation review history
+  a2a run <card-url>  Send a stdin prompt to a remote A2A agent
 
 Options:
   --config <path>   Use a configuration file (default: $PUSH_HOME/config.toml)
@@ -70,7 +72,16 @@ async fn main() {
         tracing_subscriber::fmt().with_target(false).init();
     }
 
-    let result = match Args::parse(raw_args) {
+    let parsed = Args::parse(raw_args);
+    if let Ok(Args {
+        command: Command::A2aRun(opts),
+        json,
+        ..
+    }) = &parsed
+    {
+        std::process::exit(run_a2a(opts, *json).await);
+    }
+    let result = match parsed {
         Ok(args) if args.json => run_json(args).await,
         Ok(args) => run_human(args)
             .await
@@ -85,6 +96,42 @@ async fn main() {
         }
         std::process::exit(if wants_json { error.exit_code() } else { 1 });
     }
+}
+
+/// `push a2a run`: read a prompt on stdin, send it to a remote A2A agent, and
+/// print its final reply. Exits zero only when the remote task succeeded.
+async fn run_a2a(opts: &a2a::RunOptions, json: bool) -> i32 {
+    use std::io::Read;
+    let mut prompt = String::new();
+    let limit = (a2a::MAX_PROMPT_BYTES + 1) as u64;
+    if let Err(error) = std::io::stdin().take(limit).read_to_string(&mut prompt) {
+        eprintln!("Error: read prompt from standard input: {error}");
+        return 2;
+    }
+    let result = a2a::run(opts, &prompt).await;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&result).expect("A2A result serializes")
+        );
+    } else if result.succeeded() {
+        println!("{}", result.reply);
+    } else {
+        if !result.reply.is_empty() {
+            println!("{}", result.reply);
+        }
+        eprintln!(
+            "Error: {:?} ({}){}",
+            result.status,
+            result.error.as_deref().unwrap_or("unknown"),
+            result
+                .message
+                .as_deref()
+                .map(|message| format!(": {message}"))
+                .unwrap_or_default()
+        );
+    }
+    i32::from(!result.succeeded())
 }
 
 async fn run_json(args: Args) -> Result<(), cli_json::CliError> {
@@ -156,6 +203,7 @@ async fn run_human(args: Args) -> Result<()> {
             )
             .await
         }
+        Command::A2aRun(_) => unreachable!("a2a run is handled in main"),
         Command::Run => {
             let cfg = load_run_config(config_path.as_deref().expect("run has config"))?;
             doctor::preflight(&cfg).context("preflight")?;
@@ -226,6 +274,7 @@ pub(crate) enum Command {
     Paths,
     Restart,
     Job(JobCommand),
+    A2aRun(a2a::RunOptions),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -242,7 +291,7 @@ impl Command {
     fn needs_config(&self) -> bool {
         !matches!(
             self,
-            Self::Help | Self::Version | Self::Status | Self::Restart
+            Self::Help | Self::Version | Self::Status | Self::Restart | Self::A2aRun(_)
         )
     }
 
@@ -340,11 +389,12 @@ impl Args {
             ["job", "runs"] => Command::Job(JobCommand::Runs(None)),
             ["job", "runs", name] => Command::Job(JobCommand::Runs(Some((*name).to_string()))),
             ["job", "reviews"] => Command::Job(JobCommand::Reviews(None)),
+            ["a2a", "run", rest @ ..] => Command::A2aRun(a2a::parse_run_args(rest)?),
             ["job", "reviews", name] => {
                 Command::Job(JobCommand::Reviews(Some((*name).to_string())))
             }
             _ => bail!(
-                "unknown command; expected help, version, init [path], doctor, status, paths, reload, restart, job validate, job list, job show <name>, job run <name>, job runs [<name>], job reviews [<name>], --config <path>, or --json"
+                "unknown command; expected help, version, init [path], doctor, status, paths, reload, restart, job validate, job list, job show <name>, job run <name>, job runs [<name>], job reviews [<name>], a2a run <card-url>, --config <path>, or --json"
             ),
         };
         Ok(Self {

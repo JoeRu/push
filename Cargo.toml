@@ -31,7 +31,13 @@ tracing = "0.1"
 tracing-subscriber = "0.3"
 pulldown-cmark = { version = "0.13", default-features = false }
 libc = "0.2"
+a2a = { version = "0.4.4", package = "a2a-lf" }
+a2a-client = { version = "0.3.1", package = "a2a-client-lf" }
 
 [profile.release]
 strip = true
 lto = true
+
+[dev-dependencies]
+a2a-server = { version = "0.6.1", package = "a2a-server-lf" }
+axum = "0.8"

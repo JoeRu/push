@@ -22,6 +22,7 @@ root.
 | `push job run <name>` | Claim and run one job in the CLI process |
 | `push job runs [<name>]` | Print run and delivery history, optionally for one job |
 | `push job reviews [<name>]` | Print schedule activation review state and exact revision metadata |
+| `push a2a run <card-url>` | Send a prompt from standard input to a remote A2A agent and print its final reply |
 
 Examples:
 
@@ -38,6 +39,7 @@ push job validate
 push job run repo-review
 push job runs repo-review
 push job reviews repo-review
+echo "Summarize today's arXiv cs.AI papers" | push a2a run https://agent.example.com --json
 ```
 
 Unknown commands and missing values fail with the accepted command forms. The
@@ -51,6 +53,47 @@ invalidated, and activated revisions, including their schedules, effective
 backend, timeout, work directory, and delivery target. Activation decisions
 are made by replying to the durable review question from the exact persisted
 allowlisted channel identity that received it.
+
+`push a2a run <card-url>` sends one prompt to a remote
+[A2A](https://a2a-protocol.org/) agent and waits for its final reply. The card
+URL may be the agent's base URL (Push appends `/.well-known/agent-card.json`)
+or the full card URL. It must use `https`; plain `http` is accepted only for
+loopback hosts. Push makes outbound requests only: it polls the remote task
+and never opens a listening port. It needs no Push configuration.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--token-env <VAR>` | none | Send the value of environment variable `VAR` as a bearer token, only to interfaces on the card's own origin |
+| `--skill <id>` | none | Require this skill on the card and pass it as `push.skill` message metadata |
+| `--timeout <duration>` | `15m` | Give up after this long and send a best-effort `CancelTask` |
+| `--poll-interval <duration>` | `2s` | First poll delay; doubles up to 30 seconds |
+
+The prompt is read from standard input and limited to 64 KiB. The process
+exits zero only when the remote task completed. With `--json`, success and
+failure both print one object on standard output:
+
+```json
+{
+  "run_id": "6f1c...",
+  "agent": "Research Agent",
+  "runtime": "a2a",
+  "status": "succeeded",
+  "reply": "Three relevant papers ...",
+  "remote_task_id": "task-7c1...",
+  "remote_state": "TASK_STATE_COMPLETED"
+}
+```
+
+`status` is one of `succeeded`, `rejected`, `failed`, `timed_out`, or
+`cancelled`. Non-success results add a stable `error` code
+(`invalid_prompt`, `prompt_too_large`, `missing_credential`,
+`invalid_card_url`, `unknown_skill`, `insecure_endpoint`, `unsupported_card`,
+`remote_unreachable`, `remote_unauthorized`, `remote_error`, `remote_failed`,
+`remote_rejected`, `remote_cancelled`, `remote_input_required`,
+`remote_auth_required`, `output_too_large`, or `timed_out`) and a `message`.
+Non-text remote parts are shown as placeholders such as
+`[file: report.pdf, application/pdf, 1024 bytes]` and are not downloaded. See
+the [A2A design](../a2a/design.md) for the full contract.
 
 `push reload` and its `push restart` alias target the service definitions documented by Push:
 `com.owainlewis.push` under launchd on macOS and the `push.service` user unit

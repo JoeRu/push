@@ -125,6 +125,7 @@ struct ErrorBody<'a> {
 
 pub(crate) async fn run(config_path: &str, command: Command) -> Result<(), CliError> {
     match command {
+        Command::A2aRun(_) => unreachable!("a2a run is handled before JSON dispatch"),
         Command::Help => write_success("help", json!({ "text": HELP })),
         Command::Version => write_success(
             "version",
