@@ -3030,6 +3030,7 @@ async fn execute(cfg: &Config, job: &Job) -> std::result::Result<String, Executi
     cfg.backend_context_dir()
         .map_err(|error| ExecutionError::Failed(format!("prepare assistant context: {error}")))?;
     let composer = Composer::load(&cfg.assistant_dir, &workdir)
+        .map(|composer| composer.with_a2a_peers(cfg))
         .map_err(|error| ExecutionError::Failed(format!("compose backend prompt: {error}")))?;
     let prompt = composer.job(&job.name, &job.body);
     let request = Request {

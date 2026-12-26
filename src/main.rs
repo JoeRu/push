@@ -53,7 +53,8 @@ Commands:
   job run <name>    Run an installed job
   job runs [name]   Show job run history
   job reviews [name]  Show schedule activation review history
-  a2a run <card-url>  Send a stdin prompt to a remote A2A agent
+  a2a run <peer|card-url>  Send a stdin prompt to a remote A2A agent
+  a2a peers         List configured remote A2A agents
   a2a serve         Serve the assistant over A2A (opt-in, see [a2a_server])
 
 Options:
@@ -75,13 +76,33 @@ async fn main() {
     }
 
     let parsed = Args::parse(raw_args);
-    if let Ok(Args {
-        command: Command::A2aRun(opts),
-        json,
-        ..
-    }) = &parsed
+    if let Ok(
+        args @ Args {
+            command: Command::A2aRun(_),
+            ..
+        },
+    ) = &parsed
     {
-        std::process::exit(run_a2a(opts, *json).await);
+        let Command::A2aRun(opts) = &args.command else {
+            unreachable!()
+        };
+        let mut opts = opts.clone();
+        if a2a::is_peer_name(&opts.card_url) {
+            let resolved = args
+                .resolved_config_path()
+                .and_then(|path| config::Config::load(&path))
+                .and_then(|cfg| opts.resolve_peer(&cfg));
+            if let Err(error) = resolved {
+                let error = cli_json::CliError::invalid_input(error);
+                if args.json {
+                    cli_json::write_error(&error);
+                } else {
+                    eprintln!("Error: {:#}", error.source());
+                }
+                std::process::exit(error.exit_code());
+            }
+        }
+        std::process::exit(run_a2a(&opts, args.json).await);
     }
     let result = match parsed {
         Ok(args) if args.json => run_json(args).await,
@@ -206,6 +227,19 @@ async fn run_human(args: Args) -> Result<()> {
             .await
         }
         Command::A2aRun(_) => unreachable!("a2a run is handled in main"),
+        Command::A2aPeers => {
+            let cfg = config::Config::load(config_path.as_deref().expect("a2a peers has config"))?;
+            if cfg.a2a_peers.is_empty() {
+                println!(
+                    "No A2A peers configured. Add [a2a_peers.<name>] to {}.",
+                    cfg.config_path
+                );
+            }
+            for (name, peer) in &cfg.a2a_peers {
+                println!("{name}  {}  {}", peer.url, peer.description.trim());
+            }
+            Ok(())
+        }
         Command::A2aServe => {
             let cfg = load_run_config(config_path.as_deref().expect("a2a serve has config"))?;
             doctor::preflight(&cfg).context("preflight")?;
@@ -283,6 +317,7 @@ pub(crate) enum Command {
     Job(JobCommand),
     A2aRun(a2a::RunOptions),
     A2aServe,
+    A2aPeers,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -308,6 +343,7 @@ impl Command {
             self,
             Self::Doctor
                 | Self::Paths
+                | Self::A2aPeers
                 | Self::Job(
                     JobCommand::Validate
                         | JobCommand::List
@@ -398,12 +434,13 @@ impl Args {
             ["job", "runs", name] => Command::Job(JobCommand::Runs(Some((*name).to_string()))),
             ["job", "reviews"] => Command::Job(JobCommand::Reviews(None)),
             ["a2a", "serve"] => Command::A2aServe,
+            ["a2a", "peers"] => Command::A2aPeers,
             ["a2a", "run", rest @ ..] => Command::A2aRun(a2a::parse_run_args(rest)?),
             ["job", "reviews", name] => {
                 Command::Job(JobCommand::Reviews(Some((*name).to_string())))
             }
             _ => bail!(
-                "unknown command; expected help, version, init [path], doctor, status, paths, reload, restart, job validate, job list, job show <name>, job run <name>, job runs [<name>], job reviews [<name>], a2a run <card-url>, a2a serve, --config <path>, or --json"
+                "unknown command; expected help, version, init [path], doctor, status, paths, reload, restart, job validate, job list, job show <name>, job run <name>, job runs [<name>], job reviews [<name>], a2a run <peer|card-url>, a2a peers, a2a serve, --config <path>, or --json"
             ),
         };
         Ok(Self {

@@ -24,6 +24,12 @@ allow_user_ids = [123456789]
 # channel = "telegram"
 # target = "123456789"
 
+# Optional. Remote A2A agents your assistant may call with `push a2a run <name>`.
+# [a2a_peers.reviewer]
+# url = "http://127.0.0.1:8766"
+# description = "Independent code review"
+# token_env = "REVIEWER_A2A_TOKEN"
+
 # Optional. Serve the assistant to other agents with `push a2a serve`.
 # Binds loopback; put an HTTPS reverse proxy in front.
 # [a2a_server]

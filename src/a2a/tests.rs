@@ -350,8 +350,8 @@ fn parses_run_arguments() {
     assert_eq!(opts.card_url, "https://a.example");
     assert_eq!(opts.token_env.as_deref(), Some("TOKEN"));
     assert_eq!(opts.skill.as_deref(), Some("research"));
-    assert_eq!(opts.timeout, Duration::from_secs(120));
-    assert_eq!(opts.poll_interval, Duration::from_millis(500));
+    assert_eq!(opts.timeout, Some(Duration::from_secs(120)));
+    assert_eq!(opts.poll_interval, Some(Duration::from_millis(500)));
 
     assert!(parse_run_args(&[]).is_err());
     assert!(parse_run_args(&["https://a", "--timeout"]).is_err());
@@ -489,4 +489,33 @@ async fn missing_token_env_is_rejected() {
     let result = run(&opts, "hi").await;
     assert_eq!(result.status, RunStatus::Rejected);
     assert_eq!(result.error.as_deref(), Some("missing_credential"));
+}
+
+#[test]
+fn peer_defaults_fill_only_unset_flags() {
+    let mut cfg = crate::test_support::test_config();
+    cfg.a2a_peers.insert(
+        "reviewer".into(),
+        crate::config::A2aPeerConfig {
+            url: "https://review.example.com".into(),
+            description: "Review".into(),
+            token_env: Some("REVIEW_TOKEN".into()),
+            skill: Some("review".into()),
+            timeout: Some("5m".into()),
+            poll_interval: None,
+        },
+    );
+    let mut opts = parse_run_args(&["reviewer", "--timeout", "1m"]).unwrap();
+    assert!(is_peer_name(&opts.card_url));
+    opts.resolve_peer(&cfg).unwrap();
+    assert_eq!(opts.card_url, "https://review.example.com");
+    assert_eq!(opts.token_env.as_deref(), Some("REVIEW_TOKEN"));
+    assert_eq!(opts.skill.as_deref(), Some("review"));
+    assert_eq!(opts.timeout, Some(Duration::from_secs(60)), "flag wins");
+    assert_eq!(opts.poll_interval, None);
+
+    let mut unknown = parse_run_args(&["nobody"]).unwrap();
+    let error = unknown.resolve_peer(&cfg).unwrap_err().to_string();
+    assert!(error.contains("configured peers: reviewer"), "{error}");
+    assert!(!is_peer_name("https://x.example"));
 }

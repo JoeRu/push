@@ -126,6 +126,24 @@ struct ErrorBody<'a> {
 pub(crate) async fn run(config_path: &str, command: Command) -> Result<(), CliError> {
     match command {
         Command::A2aRun(_) => unreachable!("a2a run is handled before JSON dispatch"),
+        Command::A2aPeers => {
+            let cfg = config::Config::load(config_path)
+                .map_err(|error| CliError::configuration("Push configuration is invalid", error))?;
+            let peers = cfg
+                .a2a_peers
+                .iter()
+                .map(|(name, peer)| {
+                    json!({
+                        "name": name,
+                        "url": peer.url,
+                        "description": peer.description.trim(),
+                        "skill": peer.skill,
+                        "token_env": peer.token_env,
+                    })
+                })
+                .collect::<Vec<_>>();
+            write_success("a2a peers", json!({ "peers": peers }))
+        }
         Command::A2aServe => Err(CliError::invalid_input(anyhow!(
             "a2a serve is a long-running server and has no JSON output"
         ))),

@@ -709,3 +709,50 @@ fn make_executable(path: &Path) {
 fn make_executable(path: &Path) {
     std::fs::write(path, "").unwrap();
 }
+
+#[test]
+fn a2a_peers_are_listed_and_resolved_by_name() {
+    let fixture = Fixture::new("a2a-peers");
+    let mut config = std::fs::read_to_string(&fixture.config).unwrap();
+    config.push_str(
+        "\n[a2a_peers.reviewer]\nurl = \"http://127.0.0.1:9\"\ndescription = \"Independent code review\"\nskill = \"review\"\n",
+    );
+    std::fs::write(&fixture.config, config).unwrap();
+
+    let output = fixture.command().args(["a2a", "peers"]).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let payload = json_stdout(&output);
+    assert_success_envelope(&payload, "a2a peers");
+    let peers = payload["data"]["peers"].as_array().unwrap();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0]["name"], "reviewer");
+    assert_eq!(peers[0]["url"], "http://127.0.0.1:9");
+    assert_eq!(peers[0]["description"], "Independent code review");
+
+    // Resolving by name reaches the configured URL (nothing listens there).
+    let mut run = fixture.command();
+    run.args(["a2a", "run", "reviewer"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = run.spawn().unwrap();
+    use std::io::Write;
+    child.stdin.take().unwrap().write_all(b"hi").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["error"], "remote_unreachable", "{result}");
+    assert!(result["message"].as_str().unwrap().contains("127.0.0.1:9"));
+
+    let output = fixture
+        .command()
+        .args(["a2a", "run", "nobody"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let error = json_stderr(&output);
+    assert!(error["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("configured peers: reviewer"));
+}

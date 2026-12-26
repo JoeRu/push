@@ -270,6 +270,34 @@ requests. Review [permissions and security](security.md) before enabling jobs.
 | `jobs_run_dir` | `$PUSH_HOME/run` | Local advisory locks |
 | `jobs_max_workers` | `2` | Concurrent scheduled job workers |
 
+### A2A peers
+
+Named remote A2A agents. `push a2a run <name>` uses them, and when any are
+configured Push lists their names and descriptions (never URLs or token
+variable names) in the agent's instructions, so your assistant knows it may
+delegate to them.
+
+```toml
+[a2a_peers.reviewer]
+url = "http://127.0.0.1:8766"           # another local Push, or https://...
+description = "Independent code review"
+token_env = "REVIEWER_A2A_TOKEN"
+# skill = "assistant"   timeout = "15m"   poll_interval = "2s"
+```
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `url` | required | Agent base URL or full card URL; `https`, or `http` on loopback |
+| `description` | required | One line, at most 200 bytes, telling your agent when to use this peer |
+| `token_env` | none | Environment variable with the bearer token for this peer |
+| `skill` | none | Skill id the card must advertise |
+| `timeout` | `15m` | Per-call timeout |
+| `poll_interval` | `2s` | First poll delay |
+
+Peer names are lowercase letters, digits, and hyphens. Command-line flags
+override peer settings. The token variable must be set in the environment of
+the process that runs your agent, for example the service unit.
+
 ### A2A server
 
 Optional. Used only by `push a2a serve`; nothing listens unless that command

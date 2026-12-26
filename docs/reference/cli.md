@@ -23,7 +23,8 @@ root.
 | `push job runs [<name>]` | Print run and delivery history, optionally for one job |
 | `push job reviews [<name>]` | Print schedule activation review state and exact revision metadata |
 | `push a2a serve` | Serve the assistant to other agents over A2A (opt-in, listens on `[a2a_server] bind`) |
-| `push a2a run <card-url>` | Send a prompt from standard input to a remote A2A agent and print its final reply |
+| `push a2a run <peer\|card-url>` | Send a prompt from standard input to a remote A2A agent and print its final reply |
+| `push a2a peers` | List the remote A2A agents configured under `[a2a_peers]` |
 
 Examples:
 
@@ -55,12 +56,14 @@ backend, timeout, work directory, and delivery target. Activation decisions
 are made by replying to the durable review question from the exact persisted
 allowlisted channel identity that received it.
 
-`push a2a run <card-url>` sends one prompt to a remote
-[A2A](https://a2a-protocol.org/) agent and waits for its final reply. The card
-URL may be the agent's base URL (Push appends `/.well-known/agent-card.json`)
-or the full card URL. It must use `https`; plain `http` is accepted only for
+`push a2a run <peer|card-url>` sends one prompt to a remote
+[A2A](https://a2a-protocol.org/) agent and waits for its final reply. The
+target is either a peer name from
+[`[a2a_peers]`](../configuration.md#a2a-peers), whose settings act as defaults
+for the options below, or a URL. A URL may be the agent's base URL (Push
+appends `/.well-known/agent-card.json`) or the full card URL. It must use `https`; plain `http` is accepted only for
 loopback hosts. Push makes outbound requests only: it polls the remote task
-and never opens a listening port. It needs no Push configuration.
+and never opens a listening port. A URL target needs no Push configuration; a peer name loads it.
 
 | Option | Default | Description |
 | --- | --- | --- |

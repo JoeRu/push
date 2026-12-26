@@ -205,7 +205,9 @@ where
         complete_setup_failure(ctx, &job, SESSION_SETUP_FAILURE).await;
         return;
     }
-    let composer = match Composer::load(&work_dir, &work_dir) {
+    let composer = match Composer::load(&work_dir, &work_dir)
+        .map(|composer| composer.with_a2a_peers(&ctx.cfg))
+    {
         Ok(composer) => composer,
         Err(error) => {
             error!("[{}] prompt composition error: {error}", job.thread);

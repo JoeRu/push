@@ -453,8 +453,9 @@ pub(crate) async fn serve(cfg: &Config) -> Result<()> {
     cfg.backend_context_dir()
         .context("prepare assistant context")?;
     let work_dir = work_dir.to_string_lossy().to_string();
-    let composer =
-        Composer::load(&cfg.assistant_dir, &work_dir).context("load assistant identity")?;
+    let composer = Composer::load(&cfg.assistant_dir, &work_dir)
+        .context("load assistant identity")?
+        .with_a2a_peers(cfg);
     let run = RuntimeRun {
         runner: Runner::for_backend(backend, cfg),
         work_dir,

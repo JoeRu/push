@@ -40,6 +40,17 @@ checks, and `runtime = "a2a"` arrive with named agents and will reuse this
 module unchanged. See the [CLI reference](../reference/cli.md) for the
 current command.
 
+### Named peers
+
+`[a2a_peers.<name>]` gives a remote agent a name ahead of the full named-agent
+catalog. `push a2a run <name>` resolves it, `push a2a peers` lists the
+peers, and every conversation, job, and A2A-served prompt gets a short
+"Remote A2A agents" instruction section with peer names and descriptions and
+the exact command to call. URLs and token variable names stay out of the
+prompt. Push does not discover peers automatically; there is no local
+registry or network scan. When named agents land, a peer becomes an agent
+with `runtime = "a2a"`.
+
 ## How it works
 
 The user adds a remote agent to the catalog:

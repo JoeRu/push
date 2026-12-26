@@ -65,6 +65,78 @@ pub struct A2aServerConfig {
     pub max_concurrent: usize,
 }
 
+/// `[a2a_peers.<name>]`: a remote A2A agent known by name.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct A2aPeerConfig {
+    /// Agent base URL or full Agent Card URL.
+    pub url: String,
+    /// One line shown to the local agent so it knows when to call this peer.
+    pub description: String,
+    #[serde(default)]
+    pub token_env: Option<String>,
+    #[serde(default)]
+    pub skill: Option<String>,
+    #[serde(default)]
+    pub timeout: Option<String>,
+    #[serde(default)]
+    pub poll_interval: Option<String>,
+}
+
+const MAX_PEER_DESCRIPTION_BYTES: usize = 200;
+
+fn validate_a2a_peers(peers: &std::collections::BTreeMap<String, A2aPeerConfig>) -> Result<()> {
+    for (name, peer) in peers {
+        let slug = !name.is_empty()
+            && name.len() <= 64
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !name.starts_with('-');
+        if !slug {
+            bail!(
+                "a2a_peers.{name}: name must be a lowercase slug of letters, digits, and hyphens"
+            );
+        }
+        crate::a2a::card_url(&peer.url)
+            .map_err(|error| anyhow::anyhow!("a2a_peers.{name}.url: {error}"))?;
+        let description = peer.description.trim();
+        if description.is_empty()
+            || description.contains('\n')
+            || description.len() > MAX_PEER_DESCRIPTION_BYTES
+        {
+            bail!("a2a_peers.{name}.description must be one non-empty line of at most {MAX_PEER_DESCRIPTION_BYTES} bytes");
+        }
+        if peer
+            .token_env
+            .as_deref()
+            .is_some_and(|value| value.trim().is_empty())
+        {
+            bail!("a2a_peers.{name}.token_env cannot be empty");
+        }
+        if peer
+            .skill
+            .as_deref()
+            .is_some_and(|value| value.trim().is_empty())
+        {
+            bail!("a2a_peers.{name}.skill cannot be empty");
+        }
+        for (key, value) in [
+            ("timeout", &peer.timeout),
+            ("poll_interval", &peer.poll_interval),
+        ] {
+            if let Some(value) = value {
+                let duration = humantime::parse_duration(value)
+                    .map_err(|error| anyhow::anyhow!("a2a_peers.{name}.{key}: {error}"))?;
+                if duration.is_zero() {
+                    bail!("a2a_peers.{name}.{key} must be positive");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn default_a2a_bind() -> String {
     "127.0.0.1:8765".to_string()
 }
@@ -133,6 +205,9 @@ pub struct Config {
     pub(crate) database_path_override: Option<String>,
     #[serde(default)]
     pub audit_log_content: bool,
+    /// Named remote A2A agents callable with `push a2a run <name>`.
+    #[serde(default)]
+    pub a2a_peers: std::collections::BTreeMap<String, A2aPeerConfig>,
     /// Optional inbound A2A endpoint served by `push a2a serve`.
     #[serde(default)]
     pub a2a_server: Option<A2aServerConfig>,
@@ -538,6 +613,7 @@ impl Config {
     }
 
     fn validate(&self) -> Result<()> {
+        validate_a2a_peers(&self.a2a_peers)?;
         if self
             .voice_openai_api_key
             .as_deref()
@@ -970,6 +1046,7 @@ mod tests {
             database_path_override: None,
             audit_log_content: false,
             a2a_server: None,
+            a2a_peers: Default::default(),
             config_path: String::new(),
             paths: PushPaths::from_root(root.join("runtime")).unwrap(),
             agent_commands: AgentCommands::default(),
@@ -1086,5 +1163,46 @@ mod tests {
         assert!(error.to_string().contains("not a symlink"));
         let _ = std::fs::remove_dir_all(assistant);
         let _ = std::fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn a2a_peers_are_validated() {
+        let peer = |url: &str, description: &str| A2aPeerConfig {
+            url: url.into(),
+            description: description.into(),
+            token_env: None,
+            skill: None,
+            timeout: None,
+            poll_interval: None,
+        };
+        let check = |name: &str, peer: A2aPeerConfig| {
+            validate_a2a_peers(&std::collections::BTreeMap::from([(
+                name.to_string(),
+                peer,
+            )]))
+        };
+        assert!(check("reviewer", peer("https://r.example", "Code review")).is_ok());
+        assert!(check("local-2", peer("http://127.0.0.1:8766", "Local")).is_ok());
+        assert!(check("Reviewer", peer("https://r.example", "x")).is_err());
+        assert!(check("-x", peer("https://r.example", "x")).is_err());
+        assert!(check("r", peer("http://r.example", "x")).is_err());
+        assert!(check("r", peer("https://r.example", " ")).is_err());
+        assert!(check("r", peer("https://r.example", "two\nlines")).is_err());
+        let mut bad = peer("https://r.example", "x");
+        bad.timeout = Some("0s".into());
+        assert!(check("r", bad).is_err());
+        let mut bad = peer("https://r.example", "x");
+        bad.token_env = Some("".into());
+        assert!(check("r", bad).is_err());
+
+        let cfg: Config = toml::from_str(
+            "[a2a_peers.reviewer]\nurl = 'https://r.example'\ndescription = 'Review'\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.a2a_peers["reviewer"].url, "https://r.example");
+        assert!(toml::from_str::<Config>(
+            "[a2a_peers.reviewer]\nurl = 'https://r.example'\ndescription = 'R'\nbogus = 1\n",
+        )
+        .is_err());
     }
 }

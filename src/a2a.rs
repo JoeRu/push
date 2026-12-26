@@ -34,8 +34,53 @@ pub(crate) struct RunOptions {
     pub card_url: String,
     pub token_env: Option<String>,
     pub skill: Option<String>,
-    pub timeout: Duration,
-    pub poll_interval: Duration,
+    /// Explicit `--timeout`; otherwise the peer's or the default.
+    pub timeout: Option<Duration>,
+    pub poll_interval: Option<Duration>,
+}
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+/// A target that is not a URL is a peer name from `[a2a_peers]`.
+pub(crate) fn is_peer_name(target: &str) -> bool {
+    !target.contains("://")
+}
+
+impl RunOptions {
+    /// Fill in a named peer's URL and defaults. Command-line flags win.
+    pub(crate) fn resolve_peer(&mut self, cfg: &crate::config::Config) -> anyhow::Result<()> {
+        let name = self.card_url.clone();
+        let peer = cfg.a2a_peers.get(&name).ok_or_else(|| {
+            let known = cfg.a2a_peers.keys().cloned().collect::<Vec<_>>().join(", ");
+            anyhow::anyhow!(
+                "unknown A2A peer {name:?}; configured peers: {}",
+                if known.is_empty() { "none" } else { &known }
+            )
+        })?;
+        self.card_url = peer.url.clone();
+        if self.token_env.is_none() {
+            self.token_env = peer.token_env.clone();
+        }
+        if self.skill.is_none() {
+            self.skill = peer.skill.clone();
+        }
+        if self.timeout.is_none() {
+            self.timeout = peer
+                .timeout
+                .as_deref()
+                .map(humantime::parse_duration)
+                .transpose()?;
+        }
+        if self.poll_interval.is_none() {
+            self.poll_interval = peer
+                .poll_interval
+                .as_deref()
+                .map(humantime::parse_duration)
+                .transpose()?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -187,8 +232,8 @@ pub(crate) async fn run(opts: &RunOptions, prompt: &str) -> RunResult {
         &run_id,
         prompt,
         opts.skill.as_deref(),
-        opts.timeout,
-        opts.poll_interval,
+        opts.timeout.unwrap_or(DEFAULT_TIMEOUT),
+        opts.poll_interval.unwrap_or(DEFAULT_POLL_INTERVAL),
     )
     .await;
     result.agent = Some(card.name);
@@ -533,8 +578,8 @@ pub(crate) fn parse_run_args(args: &[&str]) -> anyhow::Result<RunOptions> {
         card_url: String::new(),
         token_env: None,
         skill: None,
-        timeout: Duration::from_secs(15 * 60),
-        poll_interval: Duration::from_secs(2),
+        timeout: None,
+        poll_interval: None,
     };
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -546,16 +591,20 @@ pub(crate) fn parse_run_args(args: &[&str]) -> anyhow::Result<RunOptions> {
         match *arg {
             "--token-env" => opts.token_env = Some(value("--token-env")?),
             "--skill" => opts.skill = Some(value("--skill")?),
-            "--timeout" => opts.timeout = parse_duration("--timeout", &value("--timeout")?)?,
+            "--timeout" => opts.timeout = Some(parse_duration("--timeout", &value("--timeout")?)?),
             "--poll-interval" => {
-                opts.poll_interval = parse_duration("--poll-interval", &value("--poll-interval")?)?
+                opts.poll_interval = Some(parse_duration(
+                    "--poll-interval",
+                    &value("--poll-interval")?,
+                )?)
             }
             flag if flag.starts_with("--") => anyhow::bail!("unknown a2a run option {flag}"),
             url if card_url.is_none() => card_url = Some(url.to_string()),
             extra => anyhow::bail!("unexpected argument {extra:?}"),
         }
     }
-    opts.card_url = card_url.ok_or_else(|| anyhow::anyhow!("a2a run requires a card URL"))?;
+    opts.card_url =
+        card_url.ok_or_else(|| anyhow::anyhow!("a2a run requires a peer name or card URL"))?;
     Ok(opts)
 }
 
