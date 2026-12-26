@@ -17,7 +17,7 @@ in the invocation ledger, and returns it to the caller.
 This is the outbound half of A2A integration (Push as an A2A client). It keeps
 the core rule that Push opens no inbound network port: Push only makes
 outbound HTTPS requests and polls for results. Exposing Push itself as an A2A
-server is a separate, later design (see [Later: Push as an A2A server](#later-push-as-an-a2a-server)).
+server is the opt-in `push a2a serve` command (see [Push as an A2A server](#push-as-an-a2a-server)).
 
 ## Status
 
@@ -291,17 +291,41 @@ SDK-specific behavior.
 - Should Push support OAuth client credentials via the SDK, or leave all
   non-bearer schemes to the `cli` fallback?
 
-## Later: Push as an A2A server
+## Push as an A2A server
 
-A future design may add an opt-in `a2a` channel that serves an Agent Card and
-JSON-RPC endpoint (using `a2a-server` on `axum`), mapping `contextId` to Push
-threads and named agents or jobs to card skills. It would bind to loopback by
-default and require explicit configuration to accept remote callers, since it
-changes the "no inbound port" property. It is out of scope here.
+`push a2a serve` (in `src/a2a_server.rs`) is the receiving side. It is a
+separate, opt-in command; the gateway itself still opens no port.
+
+- **Surface.** A public Agent Card at `/.well-known/agent-card.json` and one
+  JSON-RPC interface at `<public_url>/a2a`, served by `a2a-server-lf` on
+  `axum`. The card advertises one `assistant` skill and a bearer security
+  scheme. Streaming and push notifications are not offered.
+- **Auth.** Every protocol call needs `Authorization: Bearer <token>`; the
+  token comes from `[a2a_server] token_env`, must be at least 16 bytes, and is
+  compared by SHA-256 digest. The card stays public, as the spec intends.
+- **Exposure.** Binds `127.0.0.1:8765` by default. A non-loopback bind needs
+  `allow_remote_bind = true`; the intended setup is a TLS reverse proxy with
+  `public_url` set to its address.
+- **Execution.** Each message runs the root agent unattended in
+  `assistant_root`, exactly like a job, with a `remote_agent_request` prompt
+  that tells the agent the caller is a remote program and that the reply goes
+  back to it only. Only text parts are accepted (64 KiB).
+- **Sessions.** One backend session per `contextId`, held in memory. A
+  failed run drops the session; a restart starts fresh sessions.
+- **Capacity.** `max_concurrent` worker slots (default 2). When all are busy a
+  new task is answered immediately with `TASK_STATE_REJECTED` instead of
+  queuing.
+- **Cancel.** `CancelTask` aborts the run, which kills the agent process.
+- **Errors.** Backend failure details are logged locally; the caller sees a
+  generic reason.
+
+Not yet: durable task and session storage in `push.db`, audit events in
+`audit.jsonl`, routing to named agents or jobs as separate skills, streaming,
+and running the server inside the gateway process.
 
 ## Out of scope
 
-- Any inbound listener, webhooks, or Push acting as an A2A server.
+- Webhooks (push notifications) in either direction.
 - Multi-turn continuation of remote tasks.
 - Sending files or images to remote agents, or downloading remote file parts.
 - OAuth, OIDC, and mTLS authentication in the default client.

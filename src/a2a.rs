@@ -224,7 +224,7 @@ pub(crate) fn card_url(input: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-fn is_allowed_endpoint(url: &Url) -> bool {
+pub(crate) fn is_allowed_endpoint(url: &Url) -> bool {
     match url.scheme() {
         "https" => true,
         "http" => match url.host_str() {

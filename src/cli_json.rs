@@ -126,6 +126,9 @@ struct ErrorBody<'a> {
 pub(crate) async fn run(config_path: &str, command: Command) -> Result<(), CliError> {
     match command {
         Command::A2aRun(_) => unreachable!("a2a run is handled before JSON dispatch"),
+        Command::A2aServe => Err(CliError::invalid_input(anyhow!(
+            "a2a serve is a long-running server and has no JSON output"
+        ))),
         Command::Help => write_success("help", json!({ "text": HELP })),
         Command::Version => write_success(
             "version",

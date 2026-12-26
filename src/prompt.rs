@@ -73,6 +73,15 @@ struct ConversationContext<'a> {
 }
 
 #[derive(Serialize)]
+struct RemoteContext<'a> {
+    kind: &'static str,
+    protocol: &'static str,
+    context_id: &'a str,
+    reply_delivery: &'static str,
+    current_message: PromptMessage<'a>,
+}
+
+#[derive(Serialize)]
 struct JobContext<'a> {
     kind: &'static str,
     job: &'a str,
@@ -131,6 +140,26 @@ impl Composer {
             instructions: self.instructions(),
             content: prompt_content(&context),
             rehydrated_messages,
+        }
+    }
+
+    /// A request from a remote agent over A2A. The caller is another program,
+    /// not the user, and the reply goes back to it only.
+    pub fn remote_request(&self, context_id: &str, body: &str) -> ComposedPrompt {
+        let context = RemoteContext {
+            kind: "remote_agent_request",
+            protocol: "a2a",
+            context_id,
+            reply_delivery: "Push returns the final response to the calling remote agent only. It is not delivered to the user's chat.",
+            current_message: PromptMessage {
+                role: "remote_agent",
+                content: body,
+            },
+        };
+        ComposedPrompt {
+            instructions: self.instructions(),
+            content: prompt_content(&context),
+            rehydrated_messages: 0,
         }
     }
 

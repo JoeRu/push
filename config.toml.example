@@ -24,6 +24,12 @@ allow_user_ids = [123456789]
 # channel = "telegram"
 # target = "123456789"
 
+# Optional. Serve the assistant to other agents with `push a2a serve`.
+# Binds loopback; put an HTTPS reverse proxy in front.
+# [a2a_server]
+# token_env = "PUSH_A2A_TOKEN"
+# public_url = "https://push.example.com"
+
 [voice]
 # Optional. Uncomment to enable voice transcription and spoken replies.
 # openai_api_key = "replace-with-your-openai-api-key"

@@ -22,6 +22,7 @@ root.
 | `push job run <name>` | Claim and run one job in the CLI process |
 | `push job runs [<name>]` | Print run and delivery history, optionally for one job |
 | `push job reviews [<name>]` | Print schedule activation review state and exact revision metadata |
+| `push a2a serve` | Serve the assistant to other agents over A2A (opt-in, listens on `[a2a_server] bind`) |
 | `push a2a run <card-url>` | Send a prompt from standard input to a remote A2A agent and print its final reply |
 
 Examples:
@@ -94,6 +95,10 @@ failure both print one object on standard output:
 Non-text remote parts are shown as placeholders such as
 `[file: report.pdf, application/pdf, 1024 bytes]` and are not downloaded. See
 the [A2A design](../a2a/design.md) for the full contract.
+
+`push a2a serve` is the only command that opens a listening port. It requires
+an `[a2a_server]` section and runs until interrupted. See
+[Serving the assistant over A2A](../configuration.md#serving-the-assistant-over-a2a).
 
 `push reload` and its `push restart` alias target the service definitions documented by Push:
 `com.owainlewis.push` under launchd on macOS and the `push.service` user unit

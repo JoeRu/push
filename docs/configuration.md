@@ -270,6 +270,21 @@ requests. Review [permissions and security](security.md) before enabling jobs.
 | `jobs_run_dir` | `$PUSH_HOME/run` | Local advisory locks |
 | `jobs_max_workers` | `2` | Concurrent scheduled job workers |
 
+### A2A server
+
+Optional. Used only by `push a2a serve`; nothing listens unless that command
+runs. See [Serving the assistant over A2A](#serving-the-assistant-over-a2a).
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `[a2a_server] token_env` | required | Environment variable holding the bearer token callers must send (at least 16 bytes) |
+| `[a2a_server] bind` | `"127.0.0.1:8765"` | Listen address; must be loopback unless `allow_remote_bind = true` |
+| `[a2a_server] public_url` | `http://<bind>` | Base URL advertised in the Agent Card, normally your HTTPS reverse-proxy address |
+| `[a2a_server] allow_remote_bind` | `false` | Permit a non-loopback `bind` |
+| `[a2a_server] name` / `description` | `"Push assistant"` | Agent Card name and description |
+| `[a2a_server] timeout` | `run_timeout` | Per-request agent timeout |
+| `[a2a_server] max_concurrent` | `2` | Concurrent remote requests (1–32); extra requests are rejected, not queued |
+
 Push validates that runtime state, locks, external config files, and job work
 directories do not overlap in unsafe ways.
 Runtime state and secrets must stay outside the Git-versioned assistant
@@ -280,6 +295,62 @@ Push also derives the Slack recovery inbox as
 disposable agent handoff files. When `state_path` is explicitly set, the Slack
 inbox stays beside it as `<state_path>.slack-inbox.db` to preserve existing
 installations.
+
+## Serving the assistant over A2A
+
+`push a2a serve` exposes your assistant to other agents through the
+[A2A protocol](https://a2a-protocol.org/). It runs the root `agent` unattended
+in `assistant_root`, with the same permissions as a job, and returns its final
+reply to the caller only. Nothing is delivered to your chat channels. Each A2A
+`contextId` keeps one backend session for the life of the process, so a caller
+can hold a multi-turn conversation; restarting the server starts new sessions.
+
+```toml
+[a2a_server]
+token_env = "PUSH_A2A_TOKEN"
+public_url = "https://push.example.com"
+```
+
+```sh
+export PUSH_A2A_TOKEN="$(openssl rand -hex 32)"
+push a2a serve
+```
+
+The Agent Card is public at `/.well-known/agent-card.json`; the JSON-RPC
+endpoint at `/a2a` requires `Authorization: Bearer <token>`. Anyone with the
+token can drive your agent with its configured tools, so treat it like a
+password and give it only to agents you trust.
+
+Keep the loopback bind and terminate HTTPS in a reverse proxy. With Caddy:
+
+```caddy
+push.example.com {
+    reverse_proxy 127.0.0.1:8765
+}
+```
+
+With Traefik (file provider; assumes a `websecure` entry point and a
+`letsencrypt` resolver):
+
+```yaml
+http:
+  routers:
+    push-a2a:
+      rule: "Host(`push.example.com`)"
+      entryPoints: [websecure]
+      tls:
+        certResolver: letsencrypt
+      service: push-a2a
+  services:
+    push-a2a:
+      loadBalancer:
+        servers:
+          - url: "http://127.0.0.1:8765"
+```
+
+`public_url` must match the proxy's address, because callers use the URL
+advertised in the card. Check the setup from another machine with
+`echo hi | push a2a run https://push.example.com --token-env PUSH_A2A_TOKEN`.
 
 ## Complete example
 

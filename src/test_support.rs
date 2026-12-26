@@ -71,6 +71,7 @@ pub fn test_config() -> crate::config::Config {
         audit_log_path_override: None,
         database_path_override: None,
         audit_log_content: false,
+        a2a_server: None,
         config_path: String::new(),
         paths: crate::paths::PushPaths::from_root(PathBuf::from("/fake")).unwrap(),
         agent_commands: crate::config::AgentCommands::default(),

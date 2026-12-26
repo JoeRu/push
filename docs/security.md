@@ -106,9 +106,19 @@ to Push and keep the assistant as a separate user-owned Git repository.
 
 ## Network exposure
 
-Push opens no inbound server port. iMessage reads local state. Telegram uses
-outbound HTTPS long polling and Slack uses an authenticated outbound Socket
-Mode WebSocket. Neither needs a webhook.
+The gateway opens no inbound server port. iMessage reads local state. Telegram
+uses outbound HTTPS long polling and Slack uses an authenticated outbound
+Socket Mode WebSocket. Neither needs a webhook. `push a2a run` makes outbound
+requests only.
+
+The single exception is the opt-in `push a2a serve` command, which listens for
+[A2A](configuration.md#serving-the-assistant-over-a2a) requests. It binds
+loopback unless `allow_remote_bind = true`, refuses to start without a bearer
+token of at least 16 bytes, and rejects every protocol call without it. A
+caller holding the token can run your agent unattended with its configured
+tools, exactly like a job, so expose it only through an HTTPS reverse proxy and
+share the token only with agents you trust. Backend error details stay in the
+local log and are not returned to callers.
 This reduces exposure, but it does not make an allowed message harmless.
 
 ## Durable questions

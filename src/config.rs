@@ -38,6 +38,41 @@ impl Default for AgentCommands {
     }
 }
 
+/// `[a2a_server]`: settings for `push a2a serve`. Nothing listens unless that
+/// command runs.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct A2aServerConfig {
+    /// Socket address to listen on. Loopback unless `allow_remote_bind`.
+    #[serde(default = "default_a2a_bind")]
+    pub bind: String,
+    /// Externally visible base URL advertised in the Agent Card, e.g. the
+    /// HTTPS reverse-proxy address. Defaults to `http://<bind>`.
+    #[serde(default)]
+    pub public_url: Option<String>,
+    /// Environment variable holding the bearer token callers must send.
+    pub token_env: String,
+    #[serde(default)]
+    pub allow_remote_bind: bool,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Per-task agent timeout. Defaults to `run_timeout`.
+    #[serde(default)]
+    pub timeout: Option<String>,
+    #[serde(default = "default_a2a_max_concurrent")]
+    pub max_concurrent: usize,
+}
+
+fn default_a2a_bind() -> String {
+    "127.0.0.1:8765".to_string()
+}
+
+fn default_a2a_max_concurrent() -> usize {
+    2
+}
+
 #[derive(Debug, Deserialize, Clone)]
 pub struct Config {
     #[serde(default = "default_channel")]
@@ -98,6 +133,9 @@ pub struct Config {
     pub(crate) database_path_override: Option<String>,
     #[serde(default)]
     pub audit_log_content: bool,
+    /// Optional inbound A2A endpoint served by `push a2a serve`.
+    #[serde(default)]
+    pub a2a_server: Option<A2aServerConfig>,
     /// Derived from `assistant_root`. Parsed only for legacy migration.
     #[serde(default = "default_assistant_dir")]
     pub assistant_dir: String,
@@ -931,6 +969,7 @@ mod tests {
             audit_log_path_override: None,
             database_path_override: None,
             audit_log_content: false,
+            a2a_server: None,
             config_path: String::new(),
             paths: PushPaths::from_root(root.join("runtime")).unwrap(),
             agent_commands: AgentCommands::default(),

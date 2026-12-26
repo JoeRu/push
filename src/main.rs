@@ -3,6 +3,7 @@
 //! coding-agent backend, and texts the reply back.
 
 mod a2a;
+mod a2a_server;
 mod agent;
 mod approval;
 mod assistant;
@@ -53,6 +54,7 @@ Commands:
   job runs [name]   Show job run history
   job reviews [name]  Show schedule activation review history
   a2a run <card-url>  Send a stdin prompt to a remote A2A agent
+  a2a serve         Serve the assistant over A2A (opt-in, see [a2a_server])
 
 Options:
   --config <path>   Use a configuration file (default: $PUSH_HOME/config.toml)
@@ -204,6 +206,11 @@ async fn run_human(args: Args) -> Result<()> {
             .await
         }
         Command::A2aRun(_) => unreachable!("a2a run is handled in main"),
+        Command::A2aServe => {
+            let cfg = load_run_config(config_path.as_deref().expect("a2a serve has config"))?;
+            doctor::preflight(&cfg).context("preflight")?;
+            a2a_server::serve(&cfg).await
+        }
         Command::Run => {
             let cfg = load_run_config(config_path.as_deref().expect("run has config"))?;
             doctor::preflight(&cfg).context("preflight")?;
@@ -275,6 +282,7 @@ pub(crate) enum Command {
     Restart,
     Job(JobCommand),
     A2aRun(a2a::RunOptions),
+    A2aServe,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -389,12 +397,13 @@ impl Args {
             ["job", "runs"] => Command::Job(JobCommand::Runs(None)),
             ["job", "runs", name] => Command::Job(JobCommand::Runs(Some((*name).to_string()))),
             ["job", "reviews"] => Command::Job(JobCommand::Reviews(None)),
+            ["a2a", "serve"] => Command::A2aServe,
             ["a2a", "run", rest @ ..] => Command::A2aRun(a2a::parse_run_args(rest)?),
             ["job", "reviews", name] => {
                 Command::Job(JobCommand::Reviews(Some((*name).to_string())))
             }
             _ => bail!(
-                "unknown command; expected help, version, init [path], doctor, status, paths, reload, restart, job validate, job list, job show <name>, job run <name>, job runs [<name>], job reviews [<name>], a2a run <card-url>, --config <path>, or --json"
+                "unknown command; expected help, version, init [path], doctor, status, paths, reload, restart, job validate, job list, job show <name>, job run <name>, job runs [<name>], job reviews [<name>], a2a run <card-url>, a2a serve, --config <path>, or --json"
             ),
         };
         Ok(Self {

@@ -3984,6 +3984,7 @@ fn test_config(state_path: &str, _sessions_dir: &str, assistant_dir: &str) -> Co
         audit_log_path_override: None,
         database_path_override: None,
         audit_log_content: false,
+        a2a_server: None,
         config_path: String::new(),
         paths: crate::paths::PushPaths {
             root: PathBuf::from(format!("{state_path}.home")),
