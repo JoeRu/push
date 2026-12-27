@@ -11,6 +11,7 @@ mod claude;
 mod cli_json;
 mod codex;
 mod config;
+mod deltachat;
 mod doctor;
 mod gateway;
 mod history;
@@ -51,6 +52,9 @@ Commands:
   job run <name>    Run an installed job
   job runs [name]   Show job run history
   job reviews [name]  Show schedule activation review history
+  deltachat setup   Create and configure the Delta Chat account
+  deltachat pair    Show a Delta Chat invitation and wait for a contact
+  deltachat contacts  List Delta Chat contacts and their key fingerprints
 
 Options:
   --config <path>   Use a configuration file (default: $PUSH_HOME/config.toml)
@@ -149,6 +153,38 @@ async fn run_human(args: Args) -> Result<()> {
             Ok(())
         }
         Command::Restart => restart::gateway(),
+        Command::DeltaChat(command) => {
+            let cfg = load_run_config(config_path.as_deref().expect("deltachat has config"))?;
+            match command {
+                DeltaChatCommand::Setup => deltachat::setup(&cfg).await,
+                DeltaChatCommand::Pair => deltachat::pair(&cfg).await,
+                DeltaChatCommand::Contacts => {
+                    let rows = deltachat::contacts(&cfg).await?;
+                    if rows.is_empty() {
+                        println!("no Delta Chat contacts yet; run `push deltachat pair`");
+                    }
+                    for row in rows {
+                        let fingerprint = row.fingerprint.as_deref().map_or_else(
+                            || "no key (refused)".to_string(),
+                            deltachat::format_fingerprint,
+                        );
+                        let chat = row
+                            .chat_id
+                            .map_or_else(|| "-".to_string(), |id| id.to_string());
+                        let allowed = if row.allowed {
+                            "allowed"
+                        } else {
+                            "not allowed"
+                        };
+                        println!(
+                            "{}  {}\n  fingerprint: {fingerprint}\n  chat id: {chat}  {allowed}",
+                            row.address, row.name
+                        );
+                    }
+                    Ok(())
+                }
+            }
+        }
         Command::Job(command) => {
             run_job_command(
                 config_path.as_deref().expect("job command has config"),
@@ -226,6 +262,14 @@ pub(crate) enum Command {
     Paths,
     Restart,
     Job(JobCommand),
+    DeltaChat(DeltaChatCommand),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DeltaChatCommand {
+    Setup,
+    Pair,
+    Contacts,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -258,6 +302,7 @@ impl Command {
                         | JobCommand::Runs(_)
                         | JobCommand::Reviews(_)
                 )
+                | Self::DeltaChat(DeltaChatCommand::Contacts)
         )
     }
 }
@@ -332,6 +377,9 @@ impl Args {
             ["doctor"] => Command::Doctor,
             ["status"] => Command::Status,
             ["paths"] => Command::Paths,
+            ["deltachat", "setup"] => Command::DeltaChat(DeltaChatCommand::Setup),
+            ["deltachat", "pair"] => Command::DeltaChat(DeltaChatCommand::Pair),
+            ["deltachat", "contacts"] => Command::DeltaChat(DeltaChatCommand::Contacts),
             ["reload" | "restart"] => Command::Restart,
             ["job", "validate"] => Command::Job(JobCommand::Validate),
             ["job", "list"] => Command::Job(JobCommand::List),

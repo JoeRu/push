@@ -19,6 +19,12 @@ allow_user_ids = [123456789]
 # bot_token = "xoxb-..." # Prefer SLACK_BOT_TOKEN.
 # allow_user_ids = ["U012ABCDEF"]
 
+# Delta Chat alternative. See docs/channels/deltachat.md.
+# channel = "deltachat"
+# [deltachat]
+# account_qr_env = "PUSH_DELTACHAT_ACCOUNT_QR" # DCACCOUNT: code, used by `push deltachat setup`
+# allowed_fingerprints = ["FD22 7D9F ..."]      # printed by `push deltachat pair`
+
 # Required when a job contains an enabled cron trigger.
 # [primary_delivery]
 # channel = "telegram"

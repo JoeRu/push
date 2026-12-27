@@ -1,6 +1,6 @@
 # Delta Chat channel
 
-**Status:** Draft design, not implemented
+**Status:** First version implemented on `feat/deltachat-channel`; user guide in [Delta Chat](deltachat.md)
 
 ## What and why
 
@@ -16,7 +16,7 @@ stdio intended for bots.
 
 A `deltachat` channel gives Push:
 
-- trust bound to a verified key fingerprint, not an address;
+- trust bound to a pinned key fingerprint, not an address;
 - outbound connections only (IMAP and SMTP), so the "opens no inbound port"
   rule holds;
 - images, files and voice messages through real clients;
@@ -25,11 +25,11 @@ A `deltachat` channel gives Push:
 
 ## Invariants
 
-- Push accepts a message only if it is encrypted, its sender is a verified
-  contact, and the sender's fingerprint is in the configured allowlist.
+- Push accepts a message only if it is encrypted, comes from a one-to-one
+  chat, and its sender's key fingerprint is in the configured allowlist.
   Address alone never grants access.
-- Rejected messages get no reply. They are logged to audit with the sender
-  address and fingerprint, never with content.
+- Rejected messages get no reply. They are logged with the reason and the
+  fingerprint, never with content.
 - Push opens no listening socket. The RPC server is a child process on stdio.
 - Account keys and the account database stay in a Push-owned directory with
   `0700` permissions.
@@ -44,76 +44,76 @@ Push gateway ──stdio JSON-RPC──> deltachat-rpc-server (child process)
 ```
 
 1. **Process.** Push starts `deltachat-rpc-server` with
-   `DC_ACCOUNTS_PATH=<state_dir>/deltachat` and `kill_on_drop`, like the agent
-   runners. A restart backs off on crash.
-2. **Account.** On first start Push uses the single configured account:
-   `add_account`, then either `add_transport_from_qr` with a chatmail
-   `DCACCOUNT:` code or `add_or_update_transport` with IMAP/SMTP login values.
-   It sets `bot=1` (no sync messages, no read receipts by default) and
-   `displayname`, then calls `start_io`.
-3. **Pairing.** `push deltachat pair` prints the account's SecureJoin code from
-   `get_chat_securejoin_qr_code` as a terminal QR code and as a link. The user
-   scans it in the app; after SecureJoin the contact is verified. Push prints
-   the contact's fingerprint, and the user adds it to `allowed_fingerprints`.
-   Pairing does not change config by itself.
-4. **Receive.** A loop calls `get_next_event` and acts on `IncomingMsg`. For
-   each message it loads the message and the sender contact, applies the trust
-   check, then hands text, images and voice to the gateway as a normal
-   `ChannelContract` message.
-5. **Sessions.** One Delta Chat chat id maps to one Push conversation, as a
-   Telegram chat id does today. Groups are refused in the first version.
-6. **Send.** Replies go to the same chat as text; markdown is rendered as
-   plain text. Files the agent produces are sent as attachments within the
-   existing size limits.
+   `DC_ACCOUNTS_PATH=$PUSH_HOME/deltachat` (mode `0700`) and `kill_on_drop`.
+   Requests and responses are one JSON object per line; responses can arrive
+   out of order and are matched by id. If the server exits, the next poll or
+   send starts a new one.
+2. **Account.** `push deltachat setup` creates the single account and adds a
+   transport with `add_transport_from_qr` (a `DCACCOUNT:` or `DCLOGIN:` code)
+   or `add_or_update_transport` (address and password). The secret is read
+   from the environment before anything is created. Push sets `bot=1`,
+   `displayname` and `mdns_enabled=0`. With `bot=1` the core accepts chats
+   from unknown senders instead of holding them as contact requests, so the
+   trust check below is the only gate.
+3. **Pairing.** `push deltachat pair` prints the SecureJoin link from
+   `get_chat_securejoin_qr_code`, writes the QR code from `create_qr_svg` to
+   `invite.svg`, and waits for `SecurejoinInviterProgress` with progress 1000.
+   It then prints the contact's fingerprint and the config line to add.
+   Pairing never changes config.
+4. **Receive.** A background task reads `get_next_event` and wakes the poller
+   on `IncomingMsg`, `IncomingMsgBunch` and `MsgsChanged`. The poller lists
+   `get_fresh_msgs`, keeps ids above the gateway cursor (message ids only
+   grow), and inspects each one. Ids at or below the cursor are marked seen,
+   so they leave the fresh list only after the gateway has stored its cursor.
+   Messages that arrive while Push is stopped are fresh on the next start.
+5. **Sessions.** The thread key is `deltachat:dm:<fingerprint>`, and the reply
+   target is the chat id. Groups are refused.
+6. **Send.** Text goes through `misc_send_text_message`, split like Telegram
+   replies. Voice replies are written to a temporary file and sent with
+   `send_msg` as `Voice`. Before every send Push checks that the chat is
+   one-to-one with an allowed key.
 
 ## Trust check
 
-For every incoming message, all must hold:
+Core 2.73 no longer exposes "verified" or padlock flags in its JSON-RPC types.
+It does separate *key-contacts*, bound to one OpenPGP key and looked up by the
+signature on each message, from *address-contacts*, which have no key.
+Push uses that:
 
 | Check | Source |
 |---|---|
-| Message was end-to-end encrypted | message padlock / encryption flag |
-| Sender contact is verified | contact verification state |
-| Sender fingerprint is in `allowed_fingerprints` | contact encryption info |
-| Chat is a 1:1 chat | chat type |
+| Chat is one-to-one | `get_basic_chat_info`: `chatType == "Single"` |
+| Message was end-to-end encrypted | `get_message_info` contains `, Encrypted` (the core's `GuaranteeE2ee` flag) |
+| Sender is a key-contact | `make_vcard` for the sender has a `KEY` |
+| Key fingerprint is allowed | Push computes the RFC 9580 fingerprint of that key and compares it with `allowed_fingerprints` |
 
-If a verified contact's key changes, the fingerprint no longer matches and the
-contact is refused until the user re-pairs and updates config. Push then sends
-nothing to that chat, so a takeover of the address learns nothing.
+Push computes the fingerprint itself from the key bytes rather than parsing the
+human-readable encryption info, which is a translated string. A test against a
+real 2.73 server checks that both agree.
+
+A key change creates a different key-contact with a different fingerprint, so
+it is refused until the user adds the new fingerprint. Push sends nothing to a
+chat that is not one-to-one with an allowed key.
 
 ## Configuration
 
-```toml
-[deltachat]
-# Either a chatmail relay invitation code...
-account_qr_env = "PUSH_DELTACHAT_ACCOUNT_QR"
-# ...or a normal mail account (password from the environment).
-# addr = "assistant@example.org"
-# password_env = "PUSH_DELTACHAT_PASSWORD"
-display_name = "Push"
-allowed_fingerprints = ["1234 5678 9ABC DEF0 ..."]
-rpc_server = "deltachat-rpc-server"   # path or name on PATH
-```
-
-Validation follows the other channels: unknown keys rejected, at least one
-fingerprint, normalised fingerprints (spaces and case ignored), secrets only via
-`*_env`.
+See the [user guide](deltachat.md#configure). `allowed_fingerprints` may be
+empty until pairing; the gateway refuses to start the channel without one.
 
 ## Commands
 
-- `push deltachat pair`: print the SecureJoin QR code and link, wait for a
-  verified contact, print its fingerprint.
-- `push deltachat contacts [--json]`: list verified contacts and whether each
-  is allowed.
-- `push doctor`: checks that the RPC server binary exists and reports its
-  version, that the account is configured, that IMAP works, and that at least
-  one allowed fingerprint is a verified contact.
+- `push deltachat setup`: create and configure the account.
+- `push deltachat pair`: print the invitation and wait for a contact.
+- `push deltachat contacts [--json]`: list contacts with fingerprint, chat id
+  and whether each is allowed.
+- `push doctor`: checks the RPC server binary and version, that an account
+  exists, and how many fingerprints are allowed.
 
 ## A2A over Delta Chat
 
-Delta Chat is a channel, not an A2A transport. Delegation uses the
-[A2A client](../a2a/design.md) as from any other channel, plus the follow-ups
-shared with Telegram:
+Delta Chat is a channel, not an A2A transport. Delegation uses the A2A client
+from the `docs/a2a-design` branch as from any other channel, plus the
+follow-ups shared with Telegram:
 
 - detached delegation: `a2a run --detach` stores the remote task; the gateway
   polls it and posts the result to the originating chat;
@@ -127,31 +127,30 @@ These need the durable A2A task table described in the A2A design.
 
 | Situation | Behavior |
 |---|---|
-| RPC server missing | `doctor` fails; gateway refuses to start the channel |
-| RPC server crashes | restart with backoff; audit event |
-| IMAP/SMTP down | the core retries; `doctor` reports it |
-| Unencrypted or unverified message | dropped, audit event, no reply |
-| Fingerprint not allowed | dropped, audit event, no reply |
-| Attachment too large | refused with a short reply to the allowed sender |
+| RPC server missing | `doctor` fails; the channel's poll fails and the gateway retries |
+| RPC server exits | the next poll or send starts it again |
+| Account missing or not configured | poll fails with a hint to run `push deltachat setup` |
+| IMAP/SMTP down | the core retries in the background |
+| Unencrypted, keyless or group message | refused, logged with reason, no reply |
+| Fingerprint not allowed | refused, logged with fingerprint, no reply |
+| Attachment over the image or voice limit | the gateway's normal size error |
 
-## Phase 0: verify before building
+## Phase 0 findings
 
-The research so far confirmed the binary, `DC_ACCOUNTS_PATH`, positional
-JSON-RPC methods (`add_account`, `set_config`, `batch_set_config`,
-`add_transport_from_qr`, `add_or_update_transport`, `start_io`,
-`get_next_event`, `get_chat_securejoin_qr_code`, `secure_join`), the `bot`
-config key and the deprecation of `get_next_msgs` in favour of `IncomingMsg`.
-Before writing code, confirm against `deltachat-rpc-server --openrpc` and a
-real account:
+Checked against `deltachat-rpc-server` 2.73.0 (`--openrpc`, the core source at
+that tag, and offline accounts made with `add_pseudo_transport`):
 
-- stdio framing (one JSON message per line or not);
-- the `IncomingMsg` payload and the methods to load a message, send text and
-  send files;
-- how to read per-message encryption, contact verification and the contact
-  fingerprint;
-- behavior when a verified contact's key changes;
-- licence of the core (MPL-2.0 expected) and of the prebuilt binaries;
-- packaging: GitHub release binaries, the PyPI wheel, or `cargo install`.
+- framing is one JSON message per line, responses out of order;
+- `IncomingMsg` carries `chatId` and `msgId`; `get_next_msgs` is deprecated;
+- there is no per-contact verified flag in the JSON-RPC types; trust comes
+  from key-contacts and fingerprints as described above;
+- bots get unblocked chats from unknown senders, so `get_fresh_msgs` sees them;
+- the core is MPL-2.0. Push runs it as a separate program and does not link it;
+- release binaries for Linux and macOS come with SHA-256 digests on GitHub;
+  `scripts/install-deltachat-rpc-server.sh` pins 2.73.0 and checks them.
+
+Still to confirm with a real relay: delivery timing, and behavior on a key
+change from a real device.
 
 ## Out of scope
 

@@ -57,6 +57,7 @@ pub fn test_config() -> crate::config::Config {
         slack_app_token: None,
         slack_bot_token: None,
         slack_allow_user_ids: Vec::new(),
+        deltachat: None,
         voice_openai_api_key: None,
         voice_name: crate::config::DEFAULT_VOICE_NAME.to_string(),
         agent: "codex".to_string(),

@@ -79,6 +79,7 @@ fn run_checks(cfg: &config::Config) -> CheckReport {
                     config::ChannelKind::IMessage => check_imessage_db(cfg, &mut checks),
                     config::ChannelKind::Telegram => check_telegram_config(cfg, &mut checks),
                     config::ChannelKind::Slack => check_slack_config(cfg, &mut checks),
+                    config::ChannelKind::DeltaChat => check_deltachat(cfg, &mut checks),
                 }
             }
         }
@@ -353,6 +354,49 @@ fn check_slack_config(cfg: &config::Config, checks: &mut Vec<Check>) {
             ));
         }
     }
+}
+
+fn check_deltachat(cfg: &config::Config, checks: &mut Vec<Check>) {
+    let Some(settings) = &cfg.deltachat else {
+        checks.push(Check::fail("Delta Chat", "add a [deltachat] section"));
+        return;
+    };
+    match crate::deltachat::rpc_server_version(&settings.rpc_server) {
+        Ok(version) => checks.push(Check::pass(
+            "Delta Chat RPC server",
+            format!("{} {version}", settings.rpc_server),
+        )),
+        Err(error) => checks.push(Check::fail(
+            "Delta Chat RPC server",
+            format!(
+                "{error:#}. Install deltachat-rpc-server or set deltachat.rpc_server to its path."
+            ),
+        )),
+    }
+    let dir = crate::deltachat::data_dir(cfg, settings);
+    let has_account = std::fs::read_to_string(dir.join("accounts.toml"))
+        .is_ok_and(|text| text.contains("[[accounts]]"));
+    if has_account {
+        checks.push(Check::pass(
+            "Delta Chat account",
+            format!("data in {}", dir.display()),
+        ));
+    } else {
+        checks.push(Check::fail(
+            "Delta Chat account",
+            format!(
+                "no account in {}. Run `push deltachat setup`, then `push deltachat pair`.",
+                dir.display()
+            ),
+        ));
+    }
+    checks.push(Check::pass(
+        "Delta Chat allowlist",
+        format!(
+            "{} allowed key fingerprint(s)",
+            settings.allowed_set().len()
+        ),
+    ));
 }
 
 fn ensure_writable_dir(dir: &Path) -> std::io::Result<()> {
