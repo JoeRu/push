@@ -44,6 +44,14 @@ Delta Chat GitHub release, checks its SHA-256 digest, and installs it into
 `$PUSH_HOME/bin`. You can also use `pip install deltachat-rpc-server`. Point
 `deltachat.rpc_server` at the binary, or put it on the service `PATH`.
 
+Push needs `deltachat-rpc-server` 2.73 or newer, and `push doctor` fails on
+older versions. Distribution packages often lag behind (nixpkgs shipped 2.69,
+which breaks `push deltachat pair`).
+
+`push deltachat setup`, `pair` and `contacts` work while
+`allowed_fingerprints` is still empty. Only `push doctor` and the gateway
+require at least one fingerprint.
+
 ## Get an account for Push
 
 Push needs its own Delta Chat account, separate from yours. Either:

@@ -522,10 +522,12 @@ impl Config {
         for channel in self.enabled_channel_kinds()? {
             match channel {
                 ChannelKind::DeltaChat => {
+                    // An empty allowlist is allowed here so `push deltachat setup`
+                    // and `pair` can run before the first fingerprint exists;
+                    // doctor and the gateway preflight reject it.
                     self.deltachat
                         .as_ref()
-                        .context("add a [deltachat] section to use the deltachat channel")?
-                        .validate_enabled()?;
+                        .context("add a [deltachat] section to use the deltachat channel")?;
                 }
                 ChannelKind::IMessage => {
                     if self.self_handles.is_empty() && self.allow_from.is_empty() {
@@ -975,6 +977,18 @@ mod tests {
             AgentBackend::Pi
         );
         assert_eq!(cfg.required_agent_bins().unwrap(), vec!["pi"]);
+    }
+
+    #[test]
+    fn deltachat_channel_with_empty_allowlist_loads_for_setup_and_pair() {
+        let mut cfg = crate::test_support::test_config();
+        cfg.channel = "deltachat".to_string();
+        cfg.channels.clear();
+        cfg.deltachat = Some(
+            toml::from_str("account_qr_env = 'PUSH_DC_QR'\nallowed_fingerprints = []\n").unwrap(),
+        );
+        cfg.validate().unwrap();
+        assert!(cfg.deltachat.as_ref().unwrap().validate_enabled().is_err());
     }
 
     #[test]

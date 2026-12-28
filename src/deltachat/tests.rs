@@ -296,3 +296,13 @@ async fn real_rpc_server_fingerprints_and_chats() {
     assert_eq!(contact_fingerprint(&rpc, alice, carol).await.unwrap(), None);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn rpc_server_version_minimum() {
+    assert!(check_rpc_server_version("2.73.0").is_ok());
+    assert!(check_rpc_server_version("v2.80.1").is_ok());
+    assert!(check_rpc_server_version("deltachat-rpc-server 3.0.0").is_ok());
+    let old = check_rpc_server_version("2.69.0").unwrap_err().to_string();
+    assert!(old.contains("too old"), "{old}");
+    assert!(check_rpc_server_version("garbage").is_err());
+}

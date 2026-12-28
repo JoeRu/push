@@ -362,10 +362,18 @@ fn check_deltachat(cfg: &config::Config, checks: &mut Vec<Check>) {
         return;
     };
     match crate::deltachat::rpc_server_version(&settings.rpc_server) {
-        Ok(version) => checks.push(Check::pass(
-            "Delta Chat RPC server",
-            format!("{} {version}", settings.rpc_server),
-        )),
+        Ok(version) => match crate::deltachat::check_rpc_server_version(&version) {
+            Ok(()) => checks.push(Check::pass(
+                "Delta Chat RPC server",
+                format!("{} {version}", settings.rpc_server),
+            )),
+            Err(error) => checks.push(Check::fail(
+                "Delta Chat RPC server",
+                format!(
+                    "{error:#}. Run scripts/install-deltachat-rpc-server.sh; distro packages are often older."
+                ),
+            )),
+        },
         Err(error) => checks.push(Check::fail(
             "Delta Chat RPC server",
             format!(
@@ -390,13 +398,16 @@ fn check_deltachat(cfg: &config::Config, checks: &mut Vec<Check>) {
             ),
         ));
     }
-    checks.push(Check::pass(
-        "Delta Chat allowlist",
-        format!(
-            "{} allowed key fingerprint(s)",
-            settings.allowed_set().len()
-        ),
-    ));
+    match settings.validate_enabled() {
+        Ok(()) => checks.push(Check::pass(
+            "Delta Chat allowlist",
+            format!(
+                "{} allowed key fingerprint(s)",
+                settings.allowed_set().len()
+            ),
+        )),
+        Err(error) => checks.push(Check::fail("Delta Chat allowlist", format!("{error:#}"))),
+    }
 }
 
 fn ensure_writable_dir(dir: &Path) -> std::io::Result<()> {

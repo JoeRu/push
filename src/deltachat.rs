@@ -483,6 +483,7 @@ impl DeltaChat {
             warn!("Delta Chat RPC server stopped; restarting it");
             *session = None;
         }
+        self.inner.settings.validate_enabled()?;
         let rpc = Rpc::spawn(&self.inner.settings.rpc_server, &self.inner.dir)?;
         let account = existing_account(&rpc)
             .await?
@@ -994,6 +995,35 @@ pub async fn contacts(cfg: &Config) -> Result<Vec<ContactRow>> {
 }
 
 /// For `push doctor`: the RPC server version, or why it cannot run.
+/// Oldest `deltachat-rpc-server` whose JSON-RPC API Push was tested against.
+/// 2.69 fails `create_qr_svg` with a different argument count.
+pub(crate) const MIN_RPC_SERVER_VERSION: (u64, u64) = (2, 73);
+
+/// Rejects a `--version` string older than [`MIN_RPC_SERVER_VERSION`].
+pub(crate) fn check_rpc_server_version(version: &str) -> Result<()> {
+    let token = version
+        .split_whitespace()
+        .find(|part| {
+            part.trim_start_matches('v')
+                .starts_with(|c: char| c.is_ascii_digit())
+        })
+        .with_context(|| format!("cannot read deltachat-rpc-server version {version:?}"))?;
+    let mut parts = token
+        .trim_start_matches('v')
+        .split('.')
+        .map(|part| part.parse::<u64>());
+    let (Some(Ok(major)), Some(Ok(minor))) = (parts.next(), parts.next()) else {
+        bail!("cannot read deltachat-rpc-server version {version:?}");
+    };
+    let (min_major, min_minor) = MIN_RPC_SERVER_VERSION;
+    if (major, minor) < (min_major, min_minor) {
+        bail!(
+            "deltachat-rpc-server {token} is too old; Push needs {min_major}.{min_minor} or newer"
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn rpc_server_version(program: &str) -> Result<String> {
     let output = std::process::Command::new(program)
         .arg("--version")
