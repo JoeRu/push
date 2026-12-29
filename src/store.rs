@@ -647,7 +647,8 @@ fn split_thread(thread: &str) -> Result<(&str, &str)> {
 
 fn legacy_qualified_thread(thread: &str) -> Option<(&str, &str)> {
     let (channel, thread_key) = thread.split_once(':')?;
-    matches!(channel, "imessage" | "telegram" | "slack").then_some((channel, thread_key))
+    matches!(channel, "imessage" | "telegram" | "slack" | "deltachat")
+        .then_some((channel, thread_key))
 }
 
 fn validate_channel(channel: &str) -> Result<()> {

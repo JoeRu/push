@@ -173,9 +173,24 @@ pub(crate) async fn run(config_path: &str, command: Command) -> Result<(), CliEr
             write_success("paths", paths_value(&cfg))
         }
         Command::Job(command) => run_job_command(config_path, command),
-        Command::Run | Command::Init(_) | Command::Restart => Err(CliError::invalid_input(
-            anyhow!("--json is not supported for commands that start or mutate runtime state"),
-        )),
+        Command::DeltaChat(crate::DeltaChatCommand::Contacts) => {
+            let cfg = load_config(config_path)?;
+            let rows = crate::deltachat::contacts(&cfg).await.map_err(|error| {
+                CliError::unavailable_dependency("Delta Chat is unavailable", error)
+            })?;
+            write_success(
+                "deltachat contacts",
+                json!({ "contacts": serde_json::to_value(rows).expect("contacts serialize") }),
+            )
+        }
+        Command::Run
+        | Command::Init(_)
+        | Command::Restart
+        | Command::DeltaChat(crate::DeltaChatCommand::Setup | crate::DeltaChatCommand::Pair) => {
+            Err(CliError::invalid_input(anyhow!(
+                "--json is not supported for commands that start or mutate runtime state"
+            )))
+        }
     }
 }
 

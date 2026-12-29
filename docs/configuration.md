@@ -118,6 +118,20 @@ Slack requires both `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN`, or the matching
 `slack.app_token` and `slack.bot_token` values in the private config. At least
 one exact Slack member ID is required. See the [Slack guide](slack.md).
 
+### Delta Chat
+
+```toml
+channel = "deltachat"
+
+[deltachat]
+account_qr_env = "PUSH_DELTACHAT_ACCOUNT_QR"
+allowed_fingerprints = ["FD22 7D9F 66EB 37DF AADC A4D8 34BE F796 E97E 95D0"]
+```
+
+Delta Chat trusts the sender's OpenPGP key, not the mail address. At least one
+key fingerprint is required to run the channel; `push deltachat pair` prints
+it. See the [Delta Chat guide](channels/deltachat.md).
+
 Telegram voice notes are optional. Configure the shared voice provider with:
 
 ```toml
@@ -233,6 +247,21 @@ requests. Review [permissions and security](security.md) before enabling jobs.
 | `slack.app_token` | `SLACK_APP_TOKEN` fallback | App-level Socket Mode token with `connections:write` |
 | `slack.bot_token` | `SLACK_BOT_TOKEN` fallback | Bot token used for `auth.test`, replies, and progress |
 | `slack.allow_user_ids` | `[]` | Trusted stable Slack member IDs |
+
+### Delta Chat settings
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `deltachat.rpc_server` | `deltachat-rpc-server` | Path or `PATH` name of the Delta Chat RPC server |
+| `deltachat.account_qr_env` | unset | Environment variable with a `DCACCOUNT:` or `DCLOGIN:` code for `push deltachat setup` |
+| `deltachat.addr` | unset | Mail address of an existing mail account; needs `password_env` |
+| `deltachat.password_env` | unset | Environment variable with that account's password |
+| `deltachat.display_name` | `Push` | Name your contacts see |
+| `deltachat.allowed_fingerprints` | `[]` | OpenPGP fingerprints allowed to talk to Push; spaces and case are ignored |
+| `deltachat.data_dir` | `$PUSH_HOME/deltachat` | Account database and keys |
+
+Set either `account_qr_env` or `addr` with `password_env`. The secrets are read
+only by `push deltachat setup`; the gateway uses the stored account.
 
 ### Voice
 

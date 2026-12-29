@@ -7,6 +7,7 @@ use anyhow::{bail, Context, Result};
 
 use crate::approval::AnswerOrigin;
 use crate::config::{ChannelKind, Config};
+use crate::deltachat::DeltaChat;
 use crate::image::DownloadedImage;
 use crate::imessage::{Poller as IMessagePoller, Sender as IMessageSender};
 use crate::slack::{parse_message_target, Slack};
@@ -161,6 +162,7 @@ pub enum Channel {
     IMessage(IMessageChannel),
     Telegram(Telegram),
     Slack(Slack),
+    DeltaChat(DeltaChat),
 }
 
 impl Channel {
@@ -195,6 +197,7 @@ impl Channel {
                 cfg.slack_allow_user_ids.clone(),
                 &cfg.paths.inbox,
             )?)),
+            ChannelKind::DeltaChat => Ok(Self::DeltaChat(DeltaChat::new(cfg)?)),
         }
     }
 
@@ -203,6 +206,7 @@ impl Channel {
             Self::IMessage(channel) => ChannelContract::primary_target(channel, configured),
             Self::Telegram(channel) => ChannelContract::primary_target(channel, configured),
             Self::Slack(channel) => ChannelContract::primary_target(channel, configured),
+            Self::DeltaChat(channel) => ChannelContract::primary_target(channel, configured),
         }
     }
 
@@ -211,6 +215,7 @@ impl Channel {
             Self::IMessage(channel) => ChannelContract::id(channel),
             Self::Telegram(channel) => ChannelContract::id(channel),
             Self::Slack(channel) => ChannelContract::id(channel),
+            Self::DeltaChat(channel) => ChannelContract::id(channel),
         }
     }
 
@@ -219,6 +224,7 @@ impl Channel {
             Self::IMessage(channel) => ChannelContract::poll(channel, since).await,
             Self::Telegram(channel) => ChannelContract::poll(channel, since).await,
             Self::Slack(channel) => ChannelContract::poll(channel, since).await,
+            Self::DeltaChat(channel) => ChannelContract::poll(channel, since).await,
         }
     }
 
@@ -227,6 +233,7 @@ impl Channel {
             Self::IMessage(channel) => ChannelContract::latest_cursor(channel).await,
             Self::Telegram(channel) => ChannelContract::latest_cursor(channel).await,
             Self::Slack(channel) => ChannelContract::latest_cursor(channel).await,
+            Self::DeltaChat(channel) => ChannelContract::latest_cursor(channel).await,
         }
     }
 
@@ -235,6 +242,7 @@ impl Channel {
             Self::IMessage(channel) => ChannelContract::poll_is_complete_snapshot(channel),
             Self::Telegram(channel) => ChannelContract::poll_is_complete_snapshot(channel),
             Self::Slack(channel) => ChannelContract::poll_is_complete_snapshot(channel),
+            Self::DeltaChat(channel) => ChannelContract::poll_is_complete_snapshot(channel),
         }
     }
 
@@ -244,6 +252,7 @@ impl Channel {
             Self::IMessage(channel) => ChannelContract::accept(channel, message),
             Self::Telegram(channel) => ChannelContract::accept(channel, message),
             Self::Slack(channel) => ChannelContract::accept(channel, message),
+            Self::DeltaChat(channel) => ChannelContract::accept(channel, message),
         }
     }
 
@@ -252,6 +261,7 @@ impl Channel {
             Self::IMessage(channel) => ChannelContract::should_defer(channel, message, store),
             Self::Telegram(channel) => ChannelContract::should_defer(channel, message, store),
             Self::Slack(channel) => ChannelContract::should_defer(channel, message, store),
+            Self::DeltaChat(channel) => ChannelContract::should_defer(channel, message, store),
         }
     }
 
@@ -260,6 +270,7 @@ impl Channel {
             Self::IMessage(channel) => ChannelContract::reject_reason(channel, message),
             Self::Telegram(channel) => ChannelContract::reject_reason(channel, message),
             Self::Slack(channel) => ChannelContract::reject_reason(channel, message),
+            Self::DeltaChat(channel) => ChannelContract::reject_reason(channel, message),
         }
     }
 
@@ -268,6 +279,7 @@ impl Channel {
             Self::IMessage(channel) => ChannelContract::approval_origin(channel, message, thread),
             Self::Telegram(channel) => ChannelContract::approval_origin(channel, message, thread),
             Self::Slack(channel) => ChannelContract::approval_origin(channel, message, thread),
+            Self::DeltaChat(channel) => ChannelContract::approval_origin(channel, message, thread),
         }
     }
 
@@ -276,6 +288,7 @@ impl Channel {
             Self::IMessage(channel) => ChannelContract::route_thread_groups(channel, thread),
             Self::Telegram(channel) => ChannelContract::route_thread_groups(channel, thread),
             Self::Slack(channel) => ChannelContract::route_thread_groups(channel, thread),
+            Self::DeltaChat(channel) => ChannelContract::route_thread_groups(channel, thread),
         }
     }
 
@@ -284,6 +297,7 @@ impl Channel {
             Self::IMessage(channel) => ChannelContract::outbound_chunks(channel, text, marker),
             Self::Telegram(channel) => ChannelContract::outbound_chunks(channel, text, marker),
             Self::Slack(channel) => ChannelContract::outbound_chunks(channel, text, marker),
+            Self::DeltaChat(channel) => ChannelContract::outbound_chunks(channel, text, marker),
         }
     }
 
@@ -298,6 +312,9 @@ impl Channel {
             Self::Slack(channel) => {
                 ChannelContract::scheduled_outbound_chunks(channel, text, marker)
             }
+            Self::DeltaChat(channel) => {
+                ChannelContract::scheduled_outbound_chunks(channel, text, marker)
+            }
         }
     }
 
@@ -307,6 +324,7 @@ impl Channel {
             Self::IMessage(channel) => ChannelContract::send_chunk(channel, target, chunk).await,
             Self::Telegram(channel) => ChannelContract::send_chunk(channel, target, chunk).await,
             Self::Slack(channel) => ChannelContract::send_chunk(channel, target, chunk).await,
+            Self::DeltaChat(channel) => ChannelContract::send_chunk(channel, target, chunk).await,
         }
     }
 
@@ -315,6 +333,7 @@ impl Channel {
             Self::IMessage(channel) => ChannelContract::typing_refresh(channel),
             Self::Telegram(channel) => ChannelContract::typing_refresh(channel),
             Self::Slack(channel) => ChannelContract::typing_refresh(channel),
+            Self::DeltaChat(channel) => ChannelContract::typing_refresh(channel),
         }
     }
 
@@ -323,6 +342,7 @@ impl Channel {
             Self::IMessage(channel) => ChannelContract::send_typing(channel, target).await,
             Self::Telegram(channel) => ChannelContract::send_typing(channel, target).await,
             Self::Slack(channel) => ChannelContract::send_typing(channel, target).await,
+            Self::DeltaChat(channel) => ChannelContract::send_typing(channel, target).await,
         }
     }
 
@@ -331,6 +351,7 @@ impl Channel {
             Self::IMessage(channel) => ChannelContract::download_voice(channel, voice).await,
             Self::Telegram(channel) => ChannelContract::download_voice(channel, voice).await,
             Self::Slack(channel) => ChannelContract::download_voice(channel, voice).await,
+            Self::DeltaChat(channel) => ChannelContract::download_voice(channel, voice).await,
         }
     }
 
@@ -340,6 +361,7 @@ impl Channel {
             Self::IMessage(channel) => ChannelContract::send_voice(channel, target, clip).await,
             Self::Telegram(channel) => ChannelContract::send_voice(channel, target, clip).await,
             Self::Slack(channel) => ChannelContract::send_voice(channel, target, clip).await,
+            Self::DeltaChat(channel) => ChannelContract::send_voice(channel, target, clip).await,
         }
     }
 
@@ -348,6 +370,7 @@ impl Channel {
             Self::IMessage(channel) => ChannelContract::download_image(channel, image).await,
             Self::Telegram(channel) => ChannelContract::download_image(channel, image).await,
             Self::Slack(channel) => ChannelContract::download_image(channel, image).await,
+            Self::DeltaChat(channel) => ChannelContract::download_image(channel, image).await,
         }
     }
 
@@ -356,6 +379,7 @@ impl Channel {
             Self::IMessage(channel) => ChannelContract::delivery_semantics(channel),
             Self::Telegram(channel) => ChannelContract::delivery_semantics(channel),
             Self::Slack(channel) => ChannelContract::delivery_semantics(channel),
+            Self::DeltaChat(channel) => ChannelContract::delivery_semantics(channel),
         }
     }
 
@@ -364,6 +388,7 @@ impl Channel {
             Self::IMessage(channel) => ChannelContract::shutdown_semantics(channel),
             Self::Telegram(channel) => ChannelContract::shutdown_semantics(channel),
             Self::Slack(channel) => ChannelContract::shutdown_semantics(channel),
+            Self::DeltaChat(channel) => ChannelContract::shutdown_semantics(channel),
         }
     }
 }
@@ -775,6 +800,96 @@ impl ChannelContract for Slack {
             retry_attempts: 3,
             retry_delay: Duration::from_secs(1),
             exhausted_retry_delay: Duration::from_secs(5),
+        }
+    }
+}
+
+impl ChannelContract for DeltaChat {
+    fn id(&self) -> &'static str {
+        crate::deltachat::CHANNEL_ID
+    }
+
+    fn primary_target(&self, configured: &str) -> Result<String> {
+        let chat = configured.trim();
+        if chat.is_empty() {
+            bail!("primary delivery target cannot be empty");
+        }
+        let id = chat
+            .parse::<u64>()
+            .with_context(|| format!("invalid Delta Chat primary chat id {chat:?}; run `push deltachat contacts` to find it"))?;
+        Ok(id.to_string())
+    }
+
+    async fn poll(&self, since: i64) -> Result<Vec<RawMessage>> {
+        self.poll(since).await
+    }
+
+    async fn latest_cursor(&self) -> Result<i64> {
+        self.latest_cursor().await
+    }
+
+    fn accept(&self, message: &RawMessage) -> Option<(String, String)> {
+        if common_reject_reason(message).is_some() {
+            return None;
+        }
+        self.accept(message)
+    }
+
+    fn reject_reason(&self, message: &RawMessage) -> &'static str {
+        let reason = self.reject_reason(message);
+        if reason == "unsupported_update" {
+            common_reject_reason(message).unwrap_or(reason)
+        } else {
+            reason
+        }
+    }
+
+    fn approval_origin(&self, message: &RawMessage, thread: &str) -> AnswerOrigin {
+        AnswerOrigin {
+            channel: self.id().to_string(),
+            thread_key: thread.to_string(),
+            sender_key: message.handle.clone(),
+            chat_key: message.chat_identifier.clone(),
+        }
+    }
+
+    fn route_thread_groups(&self, thread: &str) -> Vec<Vec<String>> {
+        vec![vec![thread.to_string()]]
+    }
+
+    fn outbound_chunks(&self, text: &str, _marker: &str) -> Vec<OutboundChunk> {
+        crate::telegram::split_text(text)
+            .into_iter()
+            .map(|text| OutboundChunk {
+                text,
+                rich_markdown: false,
+            })
+            .collect()
+    }
+
+    async fn send_chunk(&self, target: &str, chunk: &OutboundChunk) -> Result<()> {
+        self.send_text(target, &chunk.text).await
+    }
+
+    async fn download_voice(&self, voice: &InboundVoice) -> Result<AudioClip> {
+        self.download_voice(voice).await
+    }
+
+    async fn send_voice(&self, target: &str, clip: &AudioClip) -> Result<()> {
+        self.send_voice(target, clip).await
+    }
+
+    async fn download_image(&self, image: &InboundImage) -> Result<DownloadedImage> {
+        self.download_image(image).await
+    }
+
+    fn delivery_semantics(&self) -> DeliverySemantics {
+        DeliverySemantics {
+            // The first send can start the RPC server and its connections.
+            send_timeout: Duration::from_secs(120),
+            retry_attempts: 3,
+            retry_delay: Duration::from_secs(2),
+            exhausted_retry_delay: Duration::from_secs(10),
         }
     }
 }

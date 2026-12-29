@@ -22,6 +22,9 @@ root.
 | `push job run <name>` | Claim and run one job in the CLI process |
 | `push job runs [<name>]` | Print run and delivery history, optionally for one job |
 | `push job reviews [<name>]` | Print schedule activation review state and exact revision metadata |
+| `push deltachat setup` | Create and configure the Delta Chat account from `[deltachat]` |
+| `push deltachat pair` | Print a Delta Chat invitation and wait for a contact to join; prints its key fingerprint |
+| `push deltachat contacts` | List Delta Chat contacts, their key fingerprints, chat ids, and whether each is allowed |
 | `push a2a serve` | Serve the assistant to other agents over A2A (opt-in, listens on `[a2a_server] bind`) |
 | `push a2a run <peer\|card-url>` | Send a prompt from standard input to a remote A2A agent and print its final reply |
 | `push a2a peers` | List the remote A2A agents configured under `[a2a_peers]` |
@@ -41,6 +44,9 @@ push job validate
 push job run repo-review
 push job runs repo-review
 push job reviews repo-review
+push deltachat setup
+push deltachat pair
+push deltachat contacts
 echo "Summarize today's arXiv cs.AI papers" | push a2a run https://agent.example.com --json
 ```
 
@@ -135,10 +141,11 @@ available for:
 - `help` and `version`
 - `doctor`, `status`, and `paths`
 - `job validate`, `job list`, `job show`, `job runs`, and `job reviews`
+- `deltachat contacts`
 
 Commands that start the gateway, change service state, scaffold files, or run a
-job reject `--json`. This includes the gateway, `init`, `reload`, `restart`, and
-`job run`. Config-loading inspection commands can still migrate the database
+job reject `--json`. This includes the gateway, `init`, `reload`, `restart`,
+`job run`, `deltachat setup`, and `deltachat pair`. Config-loading inspection commands can still migrate the database
 schema and capture the one-time upgraded schedule baseline. They do not start a
 job or decide a schedule review, but they are not filesystem-state-free. Push
 does not claim that an interrupted mutation is safe to retry when its outcome
@@ -344,6 +351,20 @@ messages, stored job output, evaluation text, or error text.
 | `reviews[].delivery.target` | string | Bound delivery target |
 | `reviews[].reviewed_by` | string or null | Bound actor for a decided revision |
 | `reviews[].reason` | string or null | Invalidation or migration reason |
+
+`deltachat contacts` data:
+
+| Field | Type | Values |
+| --- | --- | --- |
+| `contacts` | array of contact objects | Known, unblocked Delta Chat contacts |
+| `contacts[].address` | string | Contact mail address; never used for trust |
+| `contacts[].name` | string | Display name |
+| `contacts[].fingerprint` | string or null | OpenPGP key fingerprint, upper-case hex; null for address-only contacts |
+| `contacts[].allowed` | boolean | Whether the fingerprint is in `deltachat.allowed_fingerprints` |
+| `contacts[].chat_id` | integer or null | One-to-one chat id, usable as a `primary_delivery.target` |
+
+The command fails with `unavailable_dependency` when the RPC server or the
+account is not available.
 
 Fields may be added compatibly within version 1. Existing fields, meanings,
 category names, and types will not change without a schema-version change.

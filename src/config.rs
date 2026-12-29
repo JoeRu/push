@@ -176,6 +176,8 @@ pub struct Config {
     #[serde(default)]
     pub slack_allow_user_ids: Vec<String>,
     #[serde(default)]
+    pub deltachat: Option<crate::deltachat::DeltaChatConfig>,
+    #[serde(default)]
     pub voice_openai_api_key: Option<String>,
     #[serde(default = "default_voice_name")]
     pub voice_name: String,
@@ -628,8 +630,19 @@ impl Config {
                 SUPPORTED_VOICE_NAMES.join(", ")
             );
         }
+        if let Some(deltachat) = &self.deltachat {
+            deltachat.validate()?;
+        }
         for channel in self.enabled_channel_kinds()? {
             match channel {
+                ChannelKind::DeltaChat => {
+                    // An empty allowlist is allowed here so `push deltachat setup`
+                    // and `pair` can run before the first fingerprint exists;
+                    // doctor and the gateway preflight reject it.
+                    self.deltachat
+                        .as_ref()
+                        .context("add a [deltachat] section to use the deltachat channel")?;
+                }
                 ChannelKind::IMessage => {
                     if self.self_handles.is_empty() && self.allow_from.is_empty() {
                         bail!("set imessage.self_handles or imessage.allow_from for iMessage");
@@ -916,6 +929,7 @@ pub enum ChannelKind {
     IMessage,
     Telegram,
     Slack,
+    DeltaChat,
 }
 
 impl ChannelKind {
@@ -924,8 +938,9 @@ impl ChannelKind {
             "imessage" => Ok(Self::IMessage),
             "telegram" => Ok(Self::Telegram),
             "slack" => Ok(Self::Slack),
+            "deltachat" => Ok(Self::DeltaChat),
             other => bail!(
-                "invalid channel {other:?}; expected \"imessage\", \"telegram\", or \"slack\""
+                "invalid channel {other:?}; expected \"imessage\", \"telegram\", \"slack\", or \"deltachat\""
             ),
         }
     }
@@ -935,6 +950,7 @@ impl ChannelKind {
             Self::IMessage => "imessage",
             Self::Telegram => "telegram",
             Self::Slack => "slack",
+            Self::DeltaChat => "deltachat",
         }
     }
 }
@@ -1031,6 +1047,7 @@ mod tests {
             slack_app_token: None,
             slack_bot_token: None,
             slack_allow_user_ids: Vec::new(),
+            deltachat: None,
             voice_openai_api_key: None,
             voice_name: DEFAULT_VOICE_NAME.to_string(),
             agent: "codex".to_string(),
@@ -1076,6 +1093,18 @@ mod tests {
             AgentBackend::Pi
         );
         assert_eq!(cfg.required_agent_bins().unwrap(), vec!["pi"]);
+    }
+
+    #[test]
+    fn deltachat_channel_with_empty_allowlist_loads_for_setup_and_pair() {
+        let mut cfg = crate::test_support::test_config();
+        cfg.channel = "deltachat".to_string();
+        cfg.channels.clear();
+        cfg.deltachat = Some(
+            toml::from_str("account_qr_env = 'PUSH_DC_QR'\nallowed_fingerprints = []\n").unwrap(),
+        );
+        cfg.validate().unwrap();
+        assert!(cfg.deltachat.as_ref().unwrap().validate_enabled().is_err());
     }
 
     #[test]
