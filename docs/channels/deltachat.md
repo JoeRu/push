@@ -148,12 +148,31 @@ A short end-to-end check with a throwaway relay account:
    Expect no reply, and a "Delta Chat message refused" log line with
    `fingerprint_not_allowed`.
 5. From a normal mail client, send a plain mail to Push's address. Expect no
-   reply and a refusal with `not_encrypted`.
+   reply. Usually nothing is logged either: Delta Chat itself drops plain
+   mail that is not a chat message before Push sees it. Push's own
+   `not_encrypted` refusal only shows up for unencrypted Delta Chat
+   messages.
 6. Add Push to a group and write there. Expect no reply (`group_chat`).
 7. Stop `push`, send a message, start `push` again. Expect the message to be
    answered after the restart.
 8. Restart `push` while it is idle. Expect old messages not to be answered
    twice.
+
+## Mailbox growth
+
+Delta Chat no longer deletes messages from the mail server. The "Delete
+Messages from Server" setting (`delete_server_after`) was removed in Delta
+Chat 2.x, so Push cannot offer it either. Push's mailbox grows over time:
+
+- On a chatmail relay this is handled for you: the relay deletes messages
+  after a few days by itself.
+- On your own mail server (for example mailcow), set up a retention rule
+  there, such as a Sieve or cron job that expunges messages older than a few
+  days from Push's mailbox. Push reads each message once, as soon as it
+  arrives, and does not need the server copy afterwards.
+
+Plain mails that Delta Chat drops also stay in the mailbox, so the same
+retention rule cleans them up.
 
 ## Troubleshooting
 
