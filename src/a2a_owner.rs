@@ -54,8 +54,8 @@ impl OwnerHandler {
 
     fn view(&self, task: &TaskRow) -> Task {
         let mut metadata = HashMap::new();
-        if let Some(why) = &task.reason {
-            metadata.insert("reason".to_string(), Value::String(why.clone()));
+        if let Some(why) = task.reason.as_deref().and_then(known_reason) {
+            metadata.insert("reason".to_string(), Value::String(why.to_string()));
         }
         if let Some(pr) = pr_link(&self.pr_link_repos, task) {
             metadata.insert("pr".to_string(), pr);
@@ -73,6 +73,22 @@ impl OwnerHandler {
             metadata: (!metadata.is_empty()).then_some(metadata),
         }
     }
+}
+
+/// The database is writable by the agent's user, so only the fixed reasons
+/// ever reach the caller.
+pub(crate) fn known_reason(value: &str) -> Option<&'static str> {
+    [
+        reason::BUSY,
+        reason::INVALID,
+        reason::NOT_READY,
+        reason::INTERRUPTED,
+        reason::TIMEOUT,
+        reason::AGENT_ERROR,
+        reason::DELIVERY_FAILED,
+    ]
+    .into_iter()
+    .find(|known| *known == value)
 }
 
 fn a2a_state(state: State) -> TaskState {

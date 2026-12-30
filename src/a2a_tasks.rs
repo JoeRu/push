@@ -288,18 +288,20 @@ impl TaskDb {
         )
     }
 
-    pub(crate) fn mark_waiting(&self, id: &str, now_ms: i64) -> Result<()> {
+    /// Does not touch `updated_ms`: for a waiting task it is the time it
+    /// started waiting, which `settle_owner_turn` and the timeout rely on.
+    pub(crate) fn mark_waiting(&self, id: &str, _now_ms: i64) -> Result<()> {
         self.conn.execute(
-            "UPDATE a2a_tasks SET waiting_marked = 1, updated_ms = ?2 WHERE id = ?1",
-            params![id, now_ms],
+            "UPDATE a2a_tasks SET waiting_marked = 1 WHERE id = ?1",
+            params![id],
         )?;
         Ok(())
     }
 
-    pub(crate) fn set_pr(&self, id: &str, repo: &str, number: u64, now_ms: i64) -> Result<()> {
+    pub(crate) fn set_pr(&self, id: &str, repo: &str, number: u64, _now_ms: i64) -> Result<()> {
         self.conn.execute(
-            "UPDATE a2a_tasks SET pr_repo = ?2, pr_number = ?3, updated_ms = ?4 WHERE id = ?1",
-            params![id, repo, number as i64, now_ms],
+            "UPDATE a2a_tasks SET pr_repo = ?2, pr_number = ?3 WHERE id = ?1",
+            params![id, repo, number as i64],
         )?;
         Ok(())
     }

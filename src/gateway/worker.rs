@@ -31,6 +31,7 @@ pub(super) async fn run(
     while let Some(job) = rx.recv().await {
         let row_id = job.row_id;
         let a2a_task = job.a2a_task.clone();
+        let received_ms = job.received_ms;
         let owner_turn = a2a_task.is_none()
             && ctx
                 .delegated
@@ -65,7 +66,7 @@ pub(super) async fn run(
         let completed = !ctx.ack.lock().unwrap().in_flight.contains(&row_id);
         if owner_turn && completed {
             if let Some(runtime) = &ctx.delegated {
-                runtime.settle_owner_turn();
+                runtime.settle_owner_turn(received_ms);
             }
         }
         let mut state = state.lock().unwrap();

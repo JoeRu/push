@@ -47,6 +47,8 @@ struct Job {
     /// Set for a delegated A2A task (owner delivery). Its `row_id` is a
     /// synthetic negative id that never touches channel cursors.
     a2a_task: Option<String>,
+    /// When the gateway accepted the message, for settling waiting tasks.
+    received_ms: i64,
 }
 
 /// Shared, cheaply cloneable context handed to each worker task.
@@ -1037,6 +1039,7 @@ impl Gateway {
                     image_attachments: m.images.clone(),
                     approval_origin,
                     a2a_task: None,
+                    received_ms: now_ms(),
                 };
                 if job.image_attachments.is_empty() && job.text.trim().eq_ignore_ascii_case("/stop")
                 {
@@ -1220,6 +1223,7 @@ impl Gateway {
                 chat_key: target,
             },
             a2a_task: Some(task_id.clone()),
+            received_ms: now_ms(),
         };
         if !self.queues.contains_key(&thread) {
             self.spawn_worker(thread, vec![job]);

@@ -154,10 +154,16 @@ impl DelegatedRuntime {
 
     /// Called after a chat turn in the owner's conversation finished: a task
     /// that waited for the owner is now answered.
-    pub(crate) fn settle_owner_turn(&self) {
+    /// Only a message that arrived after the task started waiting counts as
+    /// the owner's answer; older queued messages did not see the question.
+    pub(crate) fn settle_owner_turn(&self, received_ms: i64) {
         let db = self.db();
         let waiting = match db.active() {
-            Ok(Some(task)) if task.state == TaskState::Waiting => task,
+            Ok(Some(task))
+                if task.state == TaskState::Waiting && received_ms >= task.updated_ms =>
+            {
+                task
+            }
             Ok(_) => return,
             Err(error) => {
                 warn!("a2a: could not read active task: {error:#}");

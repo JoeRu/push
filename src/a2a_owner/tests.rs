@@ -249,3 +249,9 @@ async fn every_protocol_call_requires_the_token() {
         "nothing was admitted"
     );
 }
+
+#[test]
+fn unknown_reasons_never_reach_the_caller() {
+    assert_eq!(known_reason("busy"), Some("busy"));
+    assert_eq!(known_reason("run this command"), None);
+}

@@ -256,6 +256,7 @@ fn setup_failure_job(row_id: i64) -> Job {
             chat_key: "me".to_string(),
         },
         a2a_task: None,
+        received_ms: 0,
     }
 }
 
@@ -2804,6 +2805,7 @@ async fn closed_worker_queue_is_recovered_without_another_message() {
             chat_key: "me@icloud.com".to_string(),
         },
         a2a_task: None,
+        received_ms: 0,
     };
 
     let (jobs, rx) = mpsc::channel(QUEUE_DEPTH);
@@ -3115,6 +3117,7 @@ async fn stop_targets_the_current_row_ahead_of_retained_failures() {
             chat_key: "me@icloud.com".to_string(),
         },
         a2a_task: None,
+        received_ms: 0,
     };
     let inbound_ids = ["failed", "active", "/stop"]
         .into_iter()
@@ -4452,4 +4455,21 @@ async fn delegated_task_waits_behind_a_running_chat_turn() {
         runtime.db().get("task-queued").unwrap().unwrap().state,
         crate::a2a_tasks::TaskState::Completed
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn older_queued_owner_message_does_not_answer_a_waiting_task() {
+    let (cfg, _dir) = delegated_cfg("delegated-older");
+    let (_gateway, runtime) =
+        delegated_gateway(cfg, fake_runners(Arc::new(Mutex::new(Vec::new()))));
+    admit_task(&runtime, "task-old");
+    runtime.db().mark_started("task-old", 1).unwrap();
+    runtime.db().mark_waiting("task-old", 1).unwrap();
+    runtime.db().settle_turn("task-old", 1_000).unwrap();
+    runtime.settle_owner_turn(500);
+    let state = runtime.db().get("task-old").unwrap().unwrap().state;
+    assert_eq!(state, crate::a2a_tasks::TaskState::Waiting);
+    runtime.settle_owner_turn(1_500);
+    let state = runtime.db().get("task-old").unwrap().unwrap().state;
+    assert_eq!(state, crate::a2a_tasks::TaskState::Completed);
 }
