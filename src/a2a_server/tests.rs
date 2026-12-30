@@ -52,7 +52,10 @@ fn config(bind: &str) -> A2aServerConfig {
         name: Some("Test Push".into()),
         description: None,
         timeout: None,
-        max_concurrent: 1,
+        max_concurrent: Some(1),
+        delivery: Default::default(),
+        pr_link_repos: Vec::new(),
+        waiting_timeout: None,
     }
 }
 
@@ -82,7 +85,7 @@ fn settings_require_loopback_token_and_secure_public_url() {
     assert!(settings(&plain, lookup).is_err());
 
     let mut zero = config("127.0.0.1:1");
-    zero.max_concurrent = 0;
+    zero.max_concurrent = Some(0);
     assert!(settings(&zero, lookup).is_err());
 }
 
@@ -105,7 +108,7 @@ async fn spawn(fake: Arc<FakeRun>, max_concurrent: usize) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let mut cfg = config(&addr);
-    cfg.max_concurrent = max_concurrent;
+    cfg.max_concurrent = Some(max_concurrent);
     let settings = settings(&cfg, lookup).unwrap();
     let dir = tempdir();
     let composer = Composer::load(&dir, &dir).unwrap();

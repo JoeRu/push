@@ -10,7 +10,7 @@ use crate::approval::{parse_answer, AnswerOrigin, AnswerOutcome, NormalizedAnswe
 #[cfg(test)]
 use crate::approval::{DeliveryStatus as ApprovalDeliveryStatus, Question, QuestionState};
 
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 const RETIRED_JOB_APPROVAL_ERROR: &str = "job approval was removed; request direct job creation";
 const MAX_HISTORY_READ_BYTES: usize = 8 * 1024;
 const READ_TRUNCATED: &str = "\n[truncated by push while reading history]";
@@ -962,6 +962,34 @@ fn migrate(conn: &Connection) -> Result<()> {
                  CHECK(length(trim(channel)) > 0)
              );
              PRAGMA user_version = 14;",
+        )?;
+    }
+    if version <= 14 {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS a2a_tasks (
+                 id TEXT PRIMARY KEY,
+                 message_id TEXT NOT NULL UNIQUE,
+                 context_id TEXT NOT NULL,
+                 state TEXT NOT NULL CHECK(state IN
+                     ('working', 'waiting', 'completed', 'failed', 'rejected', 'canceled')),
+                 reason TEXT,
+                 waiting_marked INTEGER NOT NULL DEFAULT 0,
+                 owner_notice_pending INTEGER NOT NULL DEFAULT 0,
+                 pr_repo TEXT,
+                 pr_number INTEGER,
+                 created_ms INTEGER NOT NULL,
+                 started_ms INTEGER,
+                 updated_ms INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS a2a_tasks_state_idx ON a2a_tasks(state);
+             CREATE TABLE IF NOT EXISTS a2a_owner_threads (
+                 channel TEXT NOT NULL,
+                 target TEXT NOT NULL,
+                 thread_key TEXT NOT NULL,
+                 updated_ms INTEGER NOT NULL,
+                 PRIMARY KEY(channel, target)
+             );
+             PRAGMA user_version = 15;",
         )?;
     }
     conn.execute_batch("COMMIT;")?;

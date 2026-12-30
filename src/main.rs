@@ -4,6 +4,7 @@
 
 mod a2a;
 mod a2a_server;
+mod a2a_tasks;
 mod agent;
 mod approval;
 mod assistant;

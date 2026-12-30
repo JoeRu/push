@@ -61,8 +61,78 @@ pub struct A2aServerConfig {
     /// Per-task agent timeout. Defaults to `run_timeout`.
     #[serde(default)]
     pub timeout: Option<String>,
-    #[serde(default = "default_a2a_max_concurrent")]
-    pub max_concurrent: usize,
+    /// Parallel tasks for `delivery = "caller"`. Defaults to 2; must be unset
+    /// or 1 with `delivery = "owner"`.
+    #[serde(default)]
+    pub max_concurrent: Option<usize>,
+    /// Where the final reply goes: back to the caller (default), or to the
+    /// owner's primary chat with only the task state visible to the caller.
+    #[serde(default)]
+    pub delivery: A2aDelivery,
+    /// `owner/repo` slugs on GitHub the server may build PR links for.
+    #[serde(default)]
+    pub pr_link_repos: Vec<String>,
+    /// How long a delegated task may wait for the owner. Defaults to 24h.
+    #[serde(default)]
+    pub waiting_timeout: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum A2aDelivery {
+    #[default]
+    Caller,
+    Owner,
+}
+
+pub(crate) const DEFAULT_A2A_WAITING_TIMEOUT: &str = "24h";
+
+impl A2aServerConfig {
+    pub(crate) fn max_concurrent(&self) -> usize {
+        self.max_concurrent.unwrap_or_else(default_a2a_max_concurrent)
+    }
+
+    pub(crate) fn waiting_timeout_dur(&self) -> Result<Duration> {
+        let value = self
+            .waiting_timeout
+            .as_deref()
+            .unwrap_or(DEFAULT_A2A_WAITING_TIMEOUT);
+        humantime::parse_duration(value)
+            .with_context(|| format!("[a2a_server] waiting_timeout {value:?} is not a duration"))
+    }
+
+    /// Structural checks that do not need the token or the network.
+    pub(crate) fn validate(&self, has_primary_delivery: bool) -> Result<()> {
+        for repo in &self.pr_link_repos {
+            if !is_repo_slug(repo) {
+                bail!("[a2a_server] pr_link_repos entry {repo:?} must look like \"owner/repo\"");
+            }
+        }
+        self.waiting_timeout_dur()?;
+        if self.delivery == A2aDelivery::Owner {
+            if !has_primary_delivery {
+                bail!("[a2a_server] delivery = \"owner\" needs [primary_delivery]");
+            }
+            if self.max_concurrent.is_some_and(|n| n != 1) {
+                bail!("[a2a_server] delivery = \"owner\" runs one task at a time; remove max_concurrent or set it to 1");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `owner/repo` with GitHub's allowed characters.
+pub(crate) fn is_repo_slug(value: &str) -> bool {
+    let ok = |part: &str| {
+        !part.is_empty()
+            && part.len() <= 100
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            && part != "."
+            && part != ".."
+    };
+    matches!(value.split_once('/'), Some((owner, repo)) if ok(owner) && ok(repo) && !repo.contains('/'))
 }
 
 /// `[a2a_peers.<name>]`: a remote A2A agent known by name.
@@ -632,6 +702,9 @@ impl Config {
         }
         if let Some(deltachat) = &self.deltachat {
             deltachat.validate()?;
+        }
+        if let Some(server) = &self.a2a_server {
+            server.validate(self.primary_delivery.is_some())?;
         }
         for channel in self.enabled_channel_kinds()? {
             match channel {

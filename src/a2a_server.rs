@@ -128,7 +128,7 @@ pub(crate) fn settings(
     if !crate::a2a::is_allowed_endpoint(&public_url) {
         bail!("[a2a_server] public_url must use https (http only for loopback hosts)");
     }
-    if cfg.max_concurrent == 0 || cfg.max_concurrent > 32 {
+    if cfg.max_concurrent() == 0 || cfg.max_concurrent() > 32 {
         bail!("[a2a_server] max_concurrent must be between 1 and 32");
     }
     Ok(ServerSettings {
@@ -139,7 +139,7 @@ pub(crate) fn settings(
         description: cfg.description.clone().unwrap_or_else(|| {
             "Personal assistant reachable through Push. Accepts text requests and returns one final text reply.".to_string()
         }),
-        max_concurrent: cfg.max_concurrent,
+        max_concurrent: cfg.max_concurrent(),
     })
 }
 
