@@ -309,10 +309,10 @@ impl TaskDb {
     pub(crate) fn interrupt_active(&self, now_ms: i64) -> Result<usize> {
         Ok(self.conn.execute(
             "UPDATE a2a_tasks
-                SET state = 'failed', reason = 'interrupted', waiting_marked = 0,
+                SET state = 'failed', reason = ?3, waiting_marked = 0,
                     owner_notice_pending = ?2, updated_ms = ?1
               WHERE state IN ('working', 'waiting')",
-            params![now_ms, Notice::Interrupted.as_i64()],
+            params![now_ms, Notice::Interrupted.as_i64(), reason::INTERRUPTED],
         )?)
     }
 
@@ -321,10 +321,15 @@ impl TaskDb {
         let cutoff = now_ms - timeout.as_millis() as i64;
         Ok(self.conn.execute(
             "UPDATE a2a_tasks
-                SET state = 'failed', reason = 'timeout', owner_notice_pending = ?3,
+                SET state = 'failed', reason = ?4, owner_notice_pending = ?3,
                     updated_ms = ?1
               WHERE state = 'waiting' AND updated_ms <= ?2",
-            params![now_ms, cutoff, Notice::WaitingTimeout.as_i64()],
+            params![
+                now_ms,
+                cutoff,
+                Notice::WaitingTimeout.as_i64(),
+                reason::TIMEOUT
+            ],
         )?)
     }
 

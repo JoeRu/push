@@ -329,8 +329,11 @@ the process that runs your agent, for example the service unit.
 
 ### A2A server
 
-Optional. Used only by `push a2a serve`; nothing listens unless that command
-runs. See [Serving the assistant over A2A](#serving-the-assistant-over-a2a).
+Optional. With the default `delivery = "caller"` it is used only by
+`push a2a serve`, and nothing listens unless that command runs. See
+[Serving the assistant over A2A](#serving-the-assistant-over-a2a). With
+`delivery = "owner"` the gateway (`push`) listens itself; see
+[Delegated A2A tasks](#delegated-a2a-tasks).
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
@@ -340,7 +343,10 @@ runs. See [Serving the assistant over A2A](#serving-the-assistant-over-a2a).
 | `[a2a_server] allow_remote_bind` | `false` | Permit a non-loopback `bind` |
 | `[a2a_server] name` / `description` | `"Push assistant"` | Agent Card name and description |
 | `[a2a_server] timeout` | `run_timeout` | Per-request agent timeout |
-| `[a2a_server] max_concurrent` | `2` | Concurrent remote requests (1–32); extra requests are rejected, not queued |
+| `[a2a_server] max_concurrent` | `2` | Concurrent remote requests (1–32); extra requests are rejected, not queued. Must be unset or `1` with `delivery = "owner"` |
+| `[a2a_server] delivery` | `"caller"` | `"caller"`: the reply goes back to the caller (`push a2a serve`). `"owner"`: the reply goes to your primary chat and the caller sees only the task state |
+| `[a2a_server] pr_link_repos` | `[]` | `owner/repo` slugs on GitHub for which the server may report a pull request link |
+| `[a2a_server] waiting_timeout` | `"24h"` | How long a delegated task may wait for your answer before it fails |
 
 Push validates that runtime state, locks, external config files, and job work
 directories do not overlap in unsafe ways.
@@ -408,6 +414,83 @@ http:
 `public_url` must match the proxy's address, because callers use the URL
 advertised in the card. Check the setup from another machine with
 `echo hi | push a2a run https://push.example.com --token-env PUSH_A2A_TOKEN`.
+
+## Delegated A2A tasks
+
+With `delivery = "owner"`, a trusted caller hands a task to your assistant and
+does not wait for it. The caller gets a task id at once and can later ask only
+for its state. The reply goes to **you**, in your primary chat, never back to
+the caller. Use this when the caller has more privileges than your chat, or
+when the reply may contain instructions the caller must not act on.
+
+```toml
+[primary_delivery]
+channel = "telegram"
+target = "123456789"
+
+[a2a_server]
+token_env = "PUSH_A2A_TOKEN"
+public_url = "https://push.example.com"
+delivery = "owner"
+pr_link_repos = ["owner/repo"]
+```
+
+Start `push` as usual; it listens on `bind` next to the chat channels.
+`push a2a serve` refuses this mode. The bind rules are the same as for
+`push a2a serve`: loopback by default, or a non-loopback bind (for example a
+container behind a separate TLS proxy container) with `allow_remote_bind = true`
+and an `https` `public_url`. If the listener cannot start (port in use, token
+missing), the chat keeps working, Push logs one error line, and `push doctor`
+fails its "A2A listener" check.
+
+Send the bot one chat message before the first task, so Push knows which
+conversation is yours. Until then tasks are rejected with reason `not_ready`.
+
+How a task runs:
+
+1. You get one chat message with the task text, marked as a delegated task.
+2. The task runs in your conversation, through the same queue as your chat
+   messages, first come first served. A chat message that arrives during a task
+   waits, and a task that arrives during a chat turn starts after it.
+   `run_timeout` counts from the start of the run.
+3. The run uses the same permissions as a chat turn, not the unattended
+   permissions of `push a2a serve`.
+4. The reply arrives in your chat and becomes part of the conversation, so you
+   can ask follow-up questions there.
+
+Only one delegated task is active at a time; another request is rejected with
+reason `busy`. A caller that resends the same A2A `messageId` (for example after
+a lost answer) gets the same task back, and nothing runs twice.
+
+What the caller sees is only the state, never any text:
+
+| State | Meaning |
+| --- | --- |
+| `working` | Accepted and queued or running |
+| `waiting` | The agent asked you something and marked the task with `push a2a task waiting` |
+| `completed` | The reply was delivered to your chat. It means "answered in the chat", not "the work is done" |
+| `failed` | With a reason: `agent_error`, `timeout`, `delivery_failed`, or `interrupted` |
+| `rejected` | With a reason: `busy`, `invalid`, or `not_ready` |
+| `canceled` | Canceled by the caller, or stopped with `/stop` in the chat |
+
+The only extra field is a pull request link. The agent reports it with
+`push a2a task pr <owner/repo> <number>`, and the server builds the URL itself,
+only for repositories in `pr_link_repos`.
+
+A `waiting` task keeps the slot until your next chat turn in that conversation
+finishes; then it becomes `completed`, or `waiting` again if the agent marks it
+again. After `waiting_timeout` it fails with `timeout` and you get one notice.
+
+Canceling (`push a2a cancel`): a queued task never starts, a running one is
+stopped, and a waiting one ends. You get one fixed notice in the chat.
+
+A task counts as `completed` only once its reply reached your chat. If the
+chat cannot be reached, Push keeps retrying the delivery like any chat reply,
+and the task stays `working` until then.
+
+Tasks are stored in `push.db`. A task that a restart interrupts becomes
+`failed` with reason `interrupted`, you get one notice, and Push never starts it
+again by itself. Finished tasks stay queryable for 30 days.
 
 ## Complete example
 

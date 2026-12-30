@@ -60,6 +60,10 @@ Commands:
   deltachat pair    Show a Delta Chat invitation and wait for a contact
   deltachat contacts  List Delta Chat contacts and their key fingerprints
   a2a run <peer|card-url>  Send a stdin prompt to a remote A2A agent
+  a2a status <peer|card-url> <task-id>  Show a remote A2A task's state
+  a2a cancel <peer|card-url> <task-id>  Cancel a remote A2A task
+  a2a task waiting  Mark the running delegated task as waiting for the owner
+  a2a task pr <owner/repo> <number>  Attach a pull request to the delegated task
   a2a peers         List configured remote A2A agents
   a2a serve         Serve the assistant over A2A (opt-in, see [a2a_server])
 
@@ -82,33 +86,35 @@ async fn main() {
     }
 
     let parsed = Args::parse(raw_args);
-    if let Ok(
-        args @ Args {
-            command: Command::A2aRun(_),
-            ..
-        },
-    ) = &parsed
-    {
-        let Command::A2aRun(opts) = &args.command else {
-            unreachable!()
+    if let Ok(args) = &parsed {
+        let remote = match &args.command {
+            Command::A2aRun(opts) => Some((opts.clone(), None)),
+            Command::A2aStatus(opts, task) => Some((opts.clone(), Some((task.clone(), false)))),
+            Command::A2aCancel(opts, task) => Some((opts.clone(), Some((task.clone(), true)))),
+            _ => None,
         };
-        let mut opts = opts.clone();
-        if a2a::is_peer_name(&opts.card_url) {
-            let resolved = args
-                .resolved_config_path()
-                .and_then(|path| config::Config::load(&path))
-                .and_then(|cfg| opts.resolve_peer(&cfg));
-            if let Err(error) = resolved {
-                let error = cli_json::CliError::invalid_input(error);
-                if args.json {
-                    cli_json::write_error(&error);
-                } else {
-                    eprintln!("Error: {:#}", error.source());
+        if let Some((mut opts, task)) = remote {
+            if a2a::is_peer_name(&opts.card_url) {
+                let resolved = args
+                    .resolved_config_path()
+                    .and_then(|path| config::Config::load(&path))
+                    .and_then(|cfg| opts.resolve_peer(&cfg));
+                if let Err(error) = resolved {
+                    let error = cli_json::CliError::invalid_input(error);
+                    if args.json {
+                        cli_json::write_error(&error);
+                    } else {
+                        eprintln!("Error: {:#}", error.source());
+                    }
+                    std::process::exit(error.exit_code());
                 }
-                std::process::exit(error.exit_code());
             }
+            let code = match task {
+                None => run_a2a(&opts, args.json).await,
+                Some((task, cancel)) => run_a2a_task(&opts, &task, cancel, args.json).await,
+            };
+            std::process::exit(code);
         }
-        std::process::exit(run_a2a(&opts, args.json).await);
     }
     let result = match parsed {
         Ok(args) if args.json => run_json(args).await,
@@ -143,6 +149,8 @@ async fn run_a2a(opts: &a2a::RunOptions, json: bool) -> i32 {
             "{}",
             serde_json::to_string(&result).expect("A2A result serializes")
         );
+    } else if result.status == a2a::RunStatus::Accepted {
+        println!("{}", result.remote_task_id.as_deref().unwrap_or_default());
     } else if result.succeeded() {
         println!("{}", result.reply);
     } else {
@@ -161,6 +169,42 @@ async fn run_a2a(opts: &a2a::RunOptions, json: bool) -> i32 {
         );
     }
     i32::from(!result.succeeded())
+}
+
+/// `push a2a status` and `push a2a cancel`. Exits zero when the remote answered.
+async fn run_a2a_task(opts: &a2a::RunOptions, task_id: &str, cancel: bool, json: bool) -> i32 {
+    let result = a2a::task_op(opts, task_id, cancel).await;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&result).expect("A2A task result serializes")
+        );
+    } else if result.ok() {
+        let mut line = format!("{}  {}", result.task_id, result.state.unwrap_or("unknown"));
+        if let Some(reason) = &result.reason {
+            line.push_str(&format!("  ({reason})"));
+        }
+        if let Some(url) = result
+            .pr
+            .as_ref()
+            .and_then(|pr| pr.get("url"))
+            .and_then(|url| url.as_str())
+        {
+            line.push_str(&format!("  {url}"));
+        }
+        println!("{line}");
+    } else {
+        eprintln!(
+            "Error: {}{}",
+            result.error.as_deref().unwrap_or("unknown"),
+            result
+                .message
+                .as_deref()
+                .map(|message| format!(": {message}"))
+                .unwrap_or_default()
+        );
+    }
+    i32::from(!result.ok())
 }
 
 async fn run_json(args: Args) -> Result<(), cli_json::CliError> {
@@ -264,7 +308,15 @@ async fn run_human(args: Args) -> Result<()> {
             )
             .await
         }
-        Command::A2aRun(_) => unreachable!("a2a run is handled in main"),
+        Command::A2aRun(_) | Command::A2aStatus(..) | Command::A2aCancel(..) => {
+            unreachable!("remote a2a commands are handled in main")
+        }
+        Command::A2aTask(command) => {
+            let cfg = config::Config::load(config_path.as_deref().expect("a2a task has config"))?;
+            let task_id = a2a_owner::agent_task_command(&cfg, &command)?;
+            println!("{task_id}");
+            Ok(())
+        }
         Command::A2aPeers => {
             let cfg = config::Config::load(config_path.as_deref().expect("a2a peers has config"))?;
             if cfg.a2a_peers.is_empty() {
@@ -280,6 +332,13 @@ async fn run_human(args: Args) -> Result<()> {
         }
         Command::A2aServe => {
             let cfg = load_run_config(config_path.as_deref().expect("a2a serve has config"))?;
+            if cfg
+                .a2a_server
+                .as_ref()
+                .is_some_and(|server| server.delivery == config::A2aDelivery::Owner)
+            {
+                bail!("[a2a_server] delivery = \"owner\" runs inside the gateway; start `push` instead of `push a2a serve`");
+            }
             doctor::preflight(&cfg).context("preflight")?;
             a2a_server::serve(&cfg).await
         }
@@ -354,9 +413,19 @@ pub(crate) enum Command {
     Restart,
     Job(JobCommand),
     A2aRun(a2a::RunOptions),
+    A2aStatus(a2a::RunOptions, String),
+    A2aCancel(a2a::RunOptions, String),
+    A2aTask(A2aTaskCommand),
     A2aServe,
     A2aPeers,
     DeltaChat(DeltaChatCommand),
+}
+
+/// `push a2a task ...`: run by the agent during a delegated task.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum A2aTaskCommand {
+    Waiting,
+    Pr { repo: String, number: u64 },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -380,7 +449,13 @@ impl Command {
     fn needs_config(&self) -> bool {
         !matches!(
             self,
-            Self::Help | Self::Version | Self::Status | Self::Restart | Self::A2aRun(_)
+            Self::Help
+                | Self::Version
+                | Self::Status
+                | Self::Restart
+                | Self::A2aRun(_)
+                | Self::A2aStatus(..)
+                | Self::A2aCancel(..)
         )
     }
 
@@ -390,6 +465,7 @@ impl Command {
             Self::Doctor
                 | Self::Paths
                 | Self::A2aPeers
+                | Self::A2aTask(_)
                 | Self::Job(
                     JobCommand::Validate
                         | JobCommand::List
@@ -486,6 +562,23 @@ impl Args {
             ["a2a", "serve"] => Command::A2aServe,
             ["a2a", "peers"] => Command::A2aPeers,
             ["a2a", "run", rest @ ..] => Command::A2aRun(a2a::parse_run_args(rest)?),
+            ["a2a", "status", rest @ ..] => {
+                let (opts, task) = a2a::parse_task_args("status", rest)?;
+                Command::A2aStatus(opts, task)
+            }
+            ["a2a", "cancel", rest @ ..] => {
+                let (opts, task) = a2a::parse_task_args("cancel", rest)?;
+                Command::A2aCancel(opts, task)
+            }
+            ["a2a", "task", "waiting"] => Command::A2aTask(A2aTaskCommand::Waiting),
+            ["a2a", "task", "pr", repo, number] => Command::A2aTask(A2aTaskCommand::Pr {
+                repo: repo.to_string(),
+                number: number
+                    .parse()
+                    .ok()
+                    .filter(|number| *number > 0)
+                    .ok_or_else(|| anyhow::anyhow!("pull request number must be a positive integer"))?,
+            }),
             ["job", "reviews", name] => {
                 Command::Job(JobCommand::Reviews(Some((*name).to_string())))
             }

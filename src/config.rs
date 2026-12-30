@@ -89,7 +89,8 @@ pub(crate) const DEFAULT_A2A_WAITING_TIMEOUT: &str = "24h";
 
 impl A2aServerConfig {
     pub(crate) fn max_concurrent(&self) -> usize {
-        self.max_concurrent.unwrap_or_else(default_a2a_max_concurrent)
+        self.max_concurrent
+            .unwrap_or_else(default_a2a_max_concurrent)
     }
 
     pub(crate) fn waiting_timeout_dur(&self) -> Result<Duration> {

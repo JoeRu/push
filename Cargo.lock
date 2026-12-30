@@ -1580,7 +1580,7 @@ dependencies = [
 
 [[package]]
 name = "push"
-version = "0.10.0"
+version = "0.11.0-a2a.1"
 dependencies = [
  "a2a-client-lf",
  "a2a-lf",

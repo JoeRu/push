@@ -221,7 +221,9 @@ pub(crate) async fn maintain<F, Fut>(
 }
 
 /// Resolves `pending()` forever when there is no receiver.
-pub(crate) async fn recv_command(commands: &mut Option<mpsc::Receiver<Command>>) -> Option<Command> {
+pub(crate) async fn recv_command(
+    commands: &mut Option<mpsc::Receiver<Command>>,
+) -> Option<Command> {
     match commands {
         Some(rx) => rx.recv().await,
         None => std::future::pending().await,

@@ -125,7 +125,16 @@ struct ErrorBody<'a> {
 
 pub(crate) async fn run(config_path: &str, command: Command) -> Result<(), CliError> {
     match command {
-        Command::A2aRun(_) => unreachable!("a2a run is handled before JSON dispatch"),
+        Command::A2aRun(_) | Command::A2aStatus(..) | Command::A2aCancel(..) => {
+            unreachable!("remote a2a commands are handled before JSON dispatch")
+        }
+        Command::A2aTask(command) => {
+            let cfg = config::Config::load(config_path)
+                .map_err(|error| CliError::configuration("Push configuration is invalid", error))?;
+            let task_id = crate::a2a_owner::agent_task_command(&cfg, &command)
+                .map_err(CliError::invalid_input)?;
+            write_success("a2a task", json!({ "task_id": task_id }))
+        }
         Command::A2aPeers => {
             let cfg = config::Config::load(config_path)
                 .map_err(|error| CliError::configuration("Push configuration is invalid", error))?;

@@ -1,6 +1,6 @@
 # Delegated A2A tasks (design)
 
-Status: proposal, not implemented.
+Status: implemented on this branch. User guide: [Delegated A2A tasks](../configuration.md#delegated-a2a-tasks).
 
 ## Goal
 
@@ -77,7 +77,13 @@ The agent reports the number with a CLI command
 (`push a2a task pr <repo> <number>`), never by text parsing. Any other A2A field (history, artifacts, status message) is empty.
 
 Rejections and failures carry a fixed machine reason (`busy`, `invalid`,
-`interrupted`, `timeout`, `agent_error`, `delivery_failed`), not free text.
+`not_ready`, `interrupted`, `timeout`, `agent_error`, `delivery_failed`), not
+free text.
+
+`not_ready`: Push learns which conversation belongs to `primary_delivery` from
+the owner's first chat message after the upgrade (kept in `push.db`, table
+`a2a_owner_threads`). Until then tasks are rejected, because there is no
+conversation to run them in.
 
 ## Flow
 
@@ -168,7 +174,7 @@ older than 30 days are pruned.
 
 | Command | Does |
 |---|---|
-| `push a2a run <peer> --no-wait` | Sends the prompt, prints the task id, exits |
+| `push a2a run <peer> --no-wait [--message-id <id>]` | Sends the prompt, prints the task id, exits. The same `--message-id` on a retry returns the same task |
 | `push a2a status <peer> <task-id>` | Prints the state (and PR link) |
 | `push a2a cancel <peer> <task-id>` | Cancels the task |
 

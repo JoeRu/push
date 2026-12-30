@@ -37,6 +37,11 @@ pub(crate) struct RunOptions {
     /// Explicit `--timeout`; otherwise the peer's or the default.
     pub timeout: Option<Duration>,
     pub poll_interval: Option<Duration>,
+    /// `--no-wait`: return as soon as the remote accepted the task.
+    pub no_wait: bool,
+    /// `--message-id`: a caller-chosen A2A messageId, so a retry after a lost
+    /// answer returns the same task instead of starting a second one.
+    pub message_id: Option<String>,
 }
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -87,6 +92,8 @@ impl RunOptions {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RunStatus {
     Succeeded,
+    /// `--no-wait`: the remote accepted the task; it is still running.
+    Accepted,
     Rejected,
     Failed,
     TimedOut,
@@ -133,7 +140,7 @@ impl RunResult {
     }
 
     pub(crate) fn succeeded(&self) -> bool {
-        self.status == RunStatus::Succeeded
+        matches!(self.status, RunStatus::Succeeded | RunStatus::Accepted)
     }
 }
 
@@ -179,65 +186,164 @@ pub(crate) async fn run(opts: &RunOptions, prompt: &str) -> RunResult {
     if let Err((code, message)) = validate_prompt(prompt) {
         return RunResult::failure(&run_id, RunStatus::Rejected, code, message);
     }
-    let token = match &opts.token_env {
-        None => None,
-        Some(name) => match std::env::var(name) {
-            Ok(value) if !value.trim().is_empty() => Some(value),
-            _ => {
-                return RunResult::failure(
-                    &run_id,
-                    RunStatus::Rejected,
-                    "missing_credential",
-                    format!("environment variable {name} is not set"),
-                )
-            }
-        },
-    };
-    let card_url = match card_url(&opts.card_url) {
-        Ok(url) => url,
-        Err(message) => {
-            return RunResult::failure(&run_id, RunStatus::Rejected, "invalid_card_url", message)
-        }
-    };
-    let card = match fetch_card(&card_url).await {
-        Ok(card) => card,
-        Err(message) => {
-            return RunResult::failure(&run_id, RunStatus::Failed, "remote_unreachable", message)
-        }
-    };
-    let card = match prepare_card(card, &card_url, token.is_some(), opts.skill.as_deref()) {
-        Ok(card) => card,
-        Err((code, message)) => {
-            return RunResult::failure(&run_id, RunStatus::Rejected, code, message)
-        }
-    };
-    let mut builder = A2AClientFactory::builder()
-        .preferred_bindings(vec!["JSONRPC".to_string(), "HTTP+JSON".to_string()]);
-    if let Some(token) = token {
-        builder = builder.with_interceptor(Arc::new(AuthInterceptor::bearer(token)));
-    }
-    let client = match builder.build().create_from_card(&card).await {
-        Ok(client) => client,
-        Err(error) => {
-            return RunResult::failure(
-                &run_id,
-                RunStatus::Failed,
-                "unsupported_card",
-                format!("no usable A2A interface: {}", error.message),
-            )
-        }
+    let (client, agent) = match connect(opts).await {
+        Ok(connected) => connected,
+        Err((status, code, message)) => return RunResult::failure(&run_id, status, code, message),
     };
     let mut result = drive(
         &client,
         &run_id,
         prompt,
-        opts.skill.as_deref(),
+        opts,
         opts.timeout.unwrap_or(DEFAULT_TIMEOUT),
         opts.poll_interval.unwrap_or(DEFAULT_POLL_INTERVAL),
     )
     .await;
-    result.agent = Some(card.name);
+    result.agent = Some(agent);
     result
+}
+
+type ConnectError = (RunStatus, &'static str, String);
+
+/// Fetches and checks the card, then builds a client with the credential.
+async fn connect(
+    opts: &RunOptions,
+) -> Result<(A2AClient<Box<dyn Transport>>, String), ConnectError> {
+    let token = match &opts.token_env {
+        None => None,
+        Some(name) => match std::env::var(name) {
+            Ok(value) if !value.trim().is_empty() => Some(value),
+            _ => {
+                return Err((
+                    RunStatus::Rejected,
+                    "missing_credential",
+                    format!("environment variable {name} is not set"),
+                ))
+            }
+        },
+    };
+    let card_url = card_url(&opts.card_url)
+        .map_err(|message| (RunStatus::Rejected, "invalid_card_url", message))?;
+    let card = fetch_card(&card_url)
+        .await
+        .map_err(|message| (RunStatus::Failed, "remote_unreachable", message))?;
+    let card = prepare_card(card, &card_url, token.is_some(), opts.skill.as_deref())
+        .map_err(|(code, message)| (RunStatus::Rejected, code, message))?;
+    let mut builder = A2AClientFactory::builder()
+        .preferred_bindings(vec!["JSONRPC".to_string(), "HTTP+JSON".to_string()]);
+    if let Some(token) = token {
+        builder = builder.with_interceptor(Arc::new(AuthInterceptor::bearer(token)));
+    }
+    let client = builder
+        .build()
+        .create_from_card(&card)
+        .await
+        .map_err(|error| {
+            (
+                RunStatus::Failed,
+                "unsupported_card",
+                format!("no usable A2A interface: {}", error.message),
+            )
+        })?;
+    Ok((client, card.name))
+}
+
+/// Result of `push a2a status` and `push a2a cancel`: only the state, a
+/// machine reason and a PR link, never remote text.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct TaskResult {
+    pub task_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+impl TaskResult {
+    pub(crate) fn ok(&self) -> bool {
+        self.error.is_none()
+    }
+
+    fn failure(task_id: &str, code: &str, message: impl Into<String>) -> Self {
+        Self {
+            task_id: task_id.to_string(),
+            state: None,
+            reason: None,
+            pr: None,
+            error: Some(code.to_string()),
+            message: Some(message.into()),
+        }
+    }
+
+    pub(crate) fn from_task(task: &Task) -> Self {
+        let field = |name: &str| {
+            task.metadata
+                .as_ref()
+                .and_then(|meta| meta.get(name))
+                .cloned()
+        };
+        Self {
+            task_id: task.id.clone(),
+            state: Some(short_state(&task.status.state)),
+            reason: field("reason").and_then(|value| value.as_str().map(str::to_string)),
+            pr: field("pr"),
+            error: None,
+            message: None,
+        }
+    }
+}
+
+/// `push a2a status` (`cancel = false`) and `push a2a cancel`.
+pub(crate) async fn task_op(opts: &RunOptions, task_id: &str, cancel: bool) -> TaskResult {
+    let (client, _) = match connect(opts).await {
+        Ok(connected) => connected,
+        Err((_, code, message)) => return TaskResult::failure(task_id, code, message),
+    };
+    task_op_with(&client, task_id, cancel).await
+}
+
+pub(crate) async fn task_op_with(remote: &impl Remote, task_id: &str, cancel: bool) -> TaskResult {
+    let result = if cancel {
+        remote.cancel(task_id).await
+    } else {
+        remote.get(task_id).await
+    };
+    match result {
+        Ok(task) => TaskResult::from_task(&task),
+        Err(error) => {
+            let code = if is_unauthorized(&error) {
+                "remote_unauthorized"
+            } else if error.code == a2a::error_code::TASK_NOT_FOUND {
+                "task_not_found"
+            } else if error.code == a2a::error_code::TASK_NOT_CANCELABLE {
+                "task_not_cancelable"
+            } else {
+                "remote_error"
+            };
+            TaskResult::failure(task_id, code, error.message)
+        }
+    }
+}
+
+/// Lowercase state names for `status`, `cancel` and `--no-wait`.
+pub(crate) fn short_state(state: &TaskState) -> &'static str {
+    match state {
+        TaskState::Unspecified => "unspecified",
+        TaskState::Submitted => "submitted",
+        TaskState::Working => "working",
+        TaskState::InputRequired => "waiting",
+        TaskState::Completed => "completed",
+        TaskState::Failed => "failed",
+        TaskState::Rejected => "rejected",
+        TaskState::Canceled => "canceled",
+        TaskState::AuthRequired => "auth_required",
+    }
 }
 
 fn validate_prompt(prompt: &str) -> Result<(), (&'static str, String)> {
@@ -358,12 +464,16 @@ pub(crate) async fn drive(
     remote: &impl Remote,
     run_id: &str,
     prompt: &str,
-    skill: Option<&str>,
+    opts: &RunOptions,
     timeout: Duration,
     poll_interval: Duration,
 ) -> RunResult {
+    let skill = opts.skill.as_deref();
     let deadline = Instant::now() + timeout;
     let mut message = Message::new(Role::User, vec![Part::text(prompt)]);
+    if let Some(message_id) = &opts.message_id {
+        message.message_id = message_id.clone();
+    }
     message.context_id = Some(uuid::Uuid::new_v4().to_string());
     let mut metadata =
         HashMap::from([("push.run_id".to_string(), Value::String(run_id.to_string()))]);
@@ -404,6 +514,18 @@ pub(crate) async fn drive(
         }
         Ok(Ok(SendMessageResponse::Task(task))) => task,
     };
+
+    if opts.no_wait {
+        if let Some(result) = finished(run_id, &task) {
+            if !matches!(task.status.state, TaskState::Completed) {
+                return result;
+            }
+        }
+        let mut result = RunResult::new(run_id, RunStatus::Accepted);
+        result.remote_task_id = Some(task.id.clone());
+        result.remote_state = Some(state_name(&task.status.state).to_string());
+        return result;
+    }
 
     let mut interval = poll_interval.max(Duration::from_millis(10));
     loop {
@@ -448,9 +570,12 @@ fn finished(run_id: &str, task: &Task) -> Option<RunResult> {
         TaskState::Failed => (RunStatus::Failed, Some("remote_failed")),
         TaskState::Rejected => (RunStatus::Rejected, Some("remote_rejected")),
         TaskState::Canceled => (RunStatus::Cancelled, Some("remote_cancelled")),
-        TaskState::InputRequired => (RunStatus::Failed, Some("remote_input_required")),
         TaskState::AuthRequired => (RunStatus::Failed, Some("remote_auth_required")),
-        TaskState::Unspecified | TaskState::Submitted | TaskState::Working => return None,
+        // Waiting for the remote's owner is not final: keep polling.
+        TaskState::Unspecified
+        | TaskState::Submitted
+        | TaskState::Working
+        | TaskState::InputRequired => return None,
     };
     let reply = if status == RunStatus::Succeeded {
         task_reply(task)
@@ -580,6 +705,8 @@ pub(crate) fn parse_run_args(args: &[&str]) -> anyhow::Result<RunOptions> {
         skill: None,
         timeout: None,
         poll_interval: None,
+        no_wait: false,
+        message_id: None,
     };
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -598,6 +725,14 @@ pub(crate) fn parse_run_args(args: &[&str]) -> anyhow::Result<RunOptions> {
                     &value("--poll-interval")?,
                 )?)
             }
+            "--no-wait" => opts.no_wait = true,
+            "--message-id" => {
+                let id = value("--message-id")?;
+                if id.trim().is_empty() || id.len() > 200 {
+                    anyhow::bail!("--message-id must be 1 to 200 bytes");
+                }
+                opts.message_id = Some(id);
+            }
             flag if flag.starts_with("--") => anyhow::bail!("unknown a2a run option {flag}"),
             url if card_url.is_none() => card_url = Some(url.to_string()),
             extra => anyhow::bail!("unexpected argument {extra:?}"),
@@ -606,6 +741,49 @@ pub(crate) fn parse_run_args(args: &[&str]) -> anyhow::Result<RunOptions> {
     opts.card_url =
         card_url.ok_or_else(|| anyhow::anyhow!("a2a run requires a peer name or card URL"))?;
     Ok(opts)
+}
+
+/// Parse `a2a status|cancel <peer|card-url> <task-id> [--token-env NAME]`.
+pub(crate) fn parse_task_args(
+    command: &str,
+    args: &[&str],
+) -> anyhow::Result<(RunOptions, String)> {
+    let mut positional = Vec::new();
+    let mut token_env = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match *arg {
+            "--token-env" => {
+                token_env = Some(
+                    iter.next()
+                        .ok_or_else(|| anyhow::anyhow!("--token-env requires a value"))?
+                        .to_string(),
+                )
+            }
+            flag if flag.starts_with("--") => {
+                anyhow::bail!("unknown a2a {command} option {flag}")
+            }
+            value => positional.push(value.to_string()),
+        }
+    }
+    let [target, task_id] = <[String; 2]>::try_from(positional).map_err(|_| {
+        anyhow::anyhow!("a2a {command} requires a peer name or card URL and a task id")
+    })?;
+    if task_id.trim().is_empty() {
+        anyhow::bail!("task id cannot be empty");
+    }
+    Ok((
+        RunOptions {
+            card_url: target,
+            token_env,
+            skill: None,
+            timeout: None,
+            poll_interval: None,
+            no_wait: false,
+            message_id: None,
+        },
+        task_id,
+    ))
 }
 
 fn parse_duration(flag: &str, value: &str) -> anyhow::Result<Duration> {

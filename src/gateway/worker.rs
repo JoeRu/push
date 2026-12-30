@@ -54,7 +54,10 @@ pub(super) async fn run(
                     handle_with_interrupt(&ctx, job, interrupted).await;
                     runtime.settle_run(task_id, row_id);
                 } else {
-                    info!("[{}] a2a task {task_id} no longer runnable; skipped", job.thread);
+                    info!(
+                        "[{}] a2a task {task_id} no longer runnable; skipped",
+                        job.thread
+                    );
                 }
             }
             _ => handle_with_interrupt(&ctx, job, interrupt(&mut cancel, row_id)).await,

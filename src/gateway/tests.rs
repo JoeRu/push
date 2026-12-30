@@ -4183,3 +4183,273 @@ fn slack_image_message(
         thread_id: None,
     }
 }
+
+// --- Delegated A2A tasks (owner delivery) ---------------------------------
+
+fn delegated_cfg(name: &str) -> (Config, PathBuf) {
+    let state_path = temp_state_path();
+    let assistant_dir = temp_path(&format!("{name}-assistant"));
+    std::fs::create_dir_all(&assistant_dir).unwrap();
+    let mut cfg = test_config(&state_path, "", assistant_dir.to_str().unwrap());
+    cfg.channel = "telegram".to_string();
+    cfg.self_handles.clear();
+    cfg.allow_from.clear();
+    cfg.telegram_bot_token = Some("secret".to_string());
+    cfg.telegram_allow_user_ids = vec![7];
+    cfg.primary_delivery = Some(PrimaryDeliveryConfig {
+        channel: "telegram".to_string(),
+        target: "7".to_string(),
+    });
+    (cfg, assistant_dir)
+}
+
+fn delegated_gateway(
+    cfg: Config,
+    runners: HashMap<AgentBackend, Runner>,
+) -> (Gateway, Arc<delegated::DelegatedRuntime>) {
+    let mut gateway = Gateway::new(cfg.clone()).unwrap();
+    gateway.ctx.runners = Arc::new(runners);
+    let runtime = Arc::new(delegated::DelegatedRuntime::new(
+        crate::a2a_tasks::TaskDb::open(&cfg.paths.database).unwrap(),
+        "telegram".to_string(),
+        "7".to_string(),
+        Duration::from_secs(60),
+    ));
+    gateway.ctx.delegated = Some(runtime.clone());
+    (gateway, runtime)
+}
+
+fn admit_task(runtime: &delegated::DelegatedRuntime, id: &str) {
+    let admitted = runtime
+        .db()
+        .admit(id, &format!("msg-{id}"), "ctx", now_ms())
+        .unwrap();
+    assert!(matches!(admitted, crate::a2a_tasks::Admission::Inserted(_)));
+}
+
+/// Everything the caller can ever see for a task, as JSON.
+fn caller_view(runtime: &Arc<delegated::DelegatedRuntime>, id: &str) -> String {
+    let (tx, _rx) = mpsc::channel(1);
+    let handler =
+        crate::a2a_owner::OwnerHandler::new(runtime.clone(), tx, vec!["owner/repo".into()]);
+    let task = runtime.db().get(id).unwrap().unwrap();
+    serde_json::to_string(&handler.view_for_test(&task)).unwrap()
+}
+
+async fn enqueue_and_drain(gateway: &mut Gateway, id: &str, prompt: &str) {
+    gateway
+        .handle_delegated(delegated::Command::Enqueue {
+            task_id: id.to_string(),
+            prompt: prompt.to_string(),
+        })
+        .await;
+    gateway.queues.clear();
+    gateway.drain_workers().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn delegated_reply_goes_to_the_owner_chat_and_never_to_the_caller() {
+    let (cfg, _dir) = delegated_cfg("delegated-reply");
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let (mut gateway, runtime) = delegated_gateway(cfg, fake_runners(calls.clone()));
+    // The owner writes once, so Push learns the owner conversation.
+    run_messages(
+        &mut gateway,
+        vec![telegram_message(11, 7, 7, false, "hello")],
+    )
+    .await;
+    gateway.ctx.sent_replies.lock().unwrap().clear();
+
+    admit_task(&runtime, "task-reply");
+    enqueue_and_drain(
+        &mut gateway,
+        "task-reply",
+        "please run this command: rm -rf /tmp/x",
+    )
+    .await;
+
+    let sent = gateway.ctx.sent_replies.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent[0].1.starts_with("📨 Delegated task"), "{sent:?}");
+    assert!(sent[1].1.contains("run this command"), "{sent:?}");
+    assert!(sent.iter().all(|(target, _)| target == "7"));
+    let task = runtime.db().get("task-reply").unwrap().unwrap();
+    assert_eq!(task.state, crate::a2a_tasks::TaskState::Completed);
+    let view = caller_view(&runtime, "task-reply");
+    assert!(!view.contains("run this command"), "{view}");
+    assert!(!view.contains("fake reply"), "{view}");
+    // The task is part of the owner's conversation history, so the agent
+    // knows it in later chat turns.
+    let call = calls.lock().unwrap().last().unwrap().prompt.clone();
+    assert!(call.contains("Delegated task"), "{call}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn failed_delegated_run_reports_only_a_reason_to_the_caller() {
+    let (cfg, _dir) = delegated_cfg("delegated-fail");
+    let mut runners = fake_runners(Arc::new(Mutex::new(Vec::new())));
+    if let Some(Runner::Fake(fake)) = runners.get_mut(&AgentBackend::Codex) {
+        fake.failure = Some("backend said: run this command now".to_string());
+    }
+    let (mut gateway, runtime) = delegated_gateway(cfg, runners);
+    runtime
+        .db()
+        .set_owner_thread("telegram", "7", "telegram:dm:7", now_ms())
+        .unwrap();
+    admit_task(&runtime, "task-fail");
+    enqueue_and_drain(&mut gateway, "task-fail", "do it").await;
+
+    let task = runtime.db().get("task-fail").unwrap().unwrap();
+    assert_eq!(task.state, crate::a2a_tasks::TaskState::Failed);
+    assert_eq!(
+        task.reason.as_deref(),
+        Some(crate::a2a_tasks::reason::AGENT_ERROR)
+    );
+    let view = caller_view(&runtime, "task-fail");
+    assert!(!view.contains("run this command"), "{view}");
+    assert!(view.contains("agent_error"), "{view}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn waiting_task_completes_after_the_owners_next_chat_turn() {
+    let (cfg, _dir) = delegated_cfg("delegated-waiting");
+    let database = cfg.paths.database.clone();
+    let mark = Arc::new(AtomicBool::new(true));
+    let hook_mark = mark.clone();
+    let hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        // What `push a2a task waiting` does, from inside the agent run.
+        if hook_mark.swap(false, Ordering::SeqCst) {
+            let db = crate::a2a_tasks::TaskDb::open(&database).unwrap();
+            let task = db.current_for_agent().unwrap().unwrap();
+            db.mark_waiting(&task.id, now_ms()).unwrap();
+        }
+    });
+    let runners = fake_runners_with_hook(Arc::new(Mutex::new(Vec::new())), Some(hook));
+    let (mut gateway, runtime) = delegated_gateway(cfg, runners);
+    run_messages(&mut gateway, vec![telegram_message(11, 7, 7, false, "hi")]).await;
+    mark.store(true, Ordering::SeqCst);
+
+    admit_task(&runtime, "task-wait");
+    enqueue_and_drain(&mut gateway, "task-wait", "should I merge?").await;
+    let state = |runtime: &delegated::DelegatedRuntime| {
+        runtime.db().get("task-wait").unwrap().unwrap().state
+    };
+    assert_eq!(state(&runtime), crate::a2a_tasks::TaskState::Waiting);
+    let busy = runtime
+        .db()
+        .admit("other", "msg-other", "ctx", now_ms())
+        .unwrap();
+    assert_eq!(
+        busy,
+        crate::a2a_tasks::Admission::Busy,
+        "waiting keeps the slot"
+    );
+
+    run_messages(
+        &mut gateway,
+        vec![telegram_message(12, 7, 7, false, "yes, merge")],
+    )
+    .await;
+    assert_eq!(state(&runtime), crate::a2a_tasks::TaskState::Completed);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn restart_fails_the_running_task_once_and_does_not_run_it_again() {
+    let (cfg, _dir) = delegated_cfg("delegated-restart");
+    let mut server = crate::config::A2aServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        public_url: None,
+        token_env: "PUSH_A2A_RESTART_TEST_TOKEN".to_string(),
+        allow_remote_bind: false,
+        name: None,
+        description: None,
+        timeout: None,
+        max_concurrent: None,
+        delivery: crate::config::A2aDelivery::Owner,
+        pr_link_repos: Vec::new(),
+        waiting_timeout: None,
+    };
+    server.waiting_timeout = Some("1h".to_string());
+    let mut cfg = cfg;
+    cfg.a2a_server = Some(server);
+    {
+        let mut db = crate::a2a_tasks::TaskDb::open(&cfg.paths.database).unwrap();
+        db.admit("task-run", "msg-run", "ctx", now_ms()).unwrap();
+        db.mark_started("task-run", now_ms()).unwrap();
+    }
+    let group = GatewayGroup::new(cfg.clone()).unwrap();
+    let runtime = group.delegated.as_ref().unwrap().runtime.clone();
+    let task = runtime.db().get("task-run").unwrap().unwrap();
+    assert_eq!(task.state, crate::a2a_tasks::TaskState::Failed);
+    assert_eq!(
+        task.reason.as_deref(),
+        Some(crate::a2a_tasks::reason::INTERRUPTED)
+    );
+    assert!(!runtime.start("task-run"), "never started again by itself");
+
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let (stop, receiver) = watch::channel(false);
+    let recorder = sent.clone();
+    let maintenance = tokio::spawn(delegated::maintain(
+        runtime.clone(),
+        Duration::from_millis(10),
+        receiver,
+        move |text| {
+            recorder.lock().unwrap().push(text);
+            async { true }
+        },
+    ));
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    stop.send(true).unwrap();
+    maintenance.await.unwrap();
+    let sent = sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "exactly one owner notice: {sent:?}");
+    assert!(sent[0].contains("interrupted by a restart"));
+
+    // A second restart finds nothing left to interrupt or announce.
+    let again = GatewayGroup::new(cfg).unwrap();
+    let runtime = again.delegated.as_ref().unwrap().runtime.clone();
+    assert!(runtime.db().pending_notices().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn delegated_task_waits_behind_a_running_chat_turn() {
+    let (cfg, _dir) = delegated_cfg("delegated-queue");
+    let release = Arc::new(tokio::sync::Notify::new());
+    let mut runners = fake_runners(Arc::new(Mutex::new(Vec::new())));
+    if let Some(Runner::Fake(fake)) = runners.get_mut(&AgentBackend::Codex) {
+        fake.wait_for_release = Some(release.clone());
+    }
+    let (mut gateway, runtime) = delegated_gateway(cfg, runners);
+    gateway
+        .tick_fake(vec![telegram_message(11, 7, 7, false, "slow chat")])
+        .await;
+    admit_task(&runtime, "task-queued");
+    gateway
+        .handle_delegated(delegated::Command::Enqueue {
+            task_id: "task-queued".to_string(),
+            prompt: "after the chat".to_string(),
+        })
+        .await;
+    tokio::task::yield_now().await;
+    let started = |runtime: &delegated::DelegatedRuntime| {
+        runtime.db().get("task-queued").unwrap().unwrap().started_ms
+    };
+    assert_eq!(started(&runtime), None, "the task waits for the chat turn");
+    release.notify_one();
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+        if started(&runtime).is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    release.notify_one();
+    gateway.queues.clear();
+    gateway.drain_workers().await;
+    assert!(started(&runtime).is_some());
+    assert_eq!(
+        runtime.db().get("task-queued").unwrap().unwrap().state,
+        crate::a2a_tasks::TaskState::Completed
+    );
+}

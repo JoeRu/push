@@ -196,7 +196,9 @@ impl GatewayGroup {
             return Ok(());
         };
         let Some(destination) = destination else {
-            error!("a2a: delivery = \"owner\" needs a working primary_delivery; A2A listener disabled");
+            error!(
+                "a2a: delivery = \"owner\" needs a working primary_delivery; A2A listener disabled"
+            );
             return Ok(());
         };
         let db = crate::a2a_tasks::TaskDb::open(&self.cfg.paths.database)?;
@@ -570,16 +572,37 @@ impl Gateway {
             let mut commands = self.commands.take();
             loop {
                 let poll = async {
-                    tokio::select! {
-                        _ = ticker.tick() => self.tick().await,
-                        Some(command) = delegated::recv_command(&mut commands) => {
-                            self.handle_delegated(command).await;
-                        }
+                    if commands.is_none() {
+                        ticker.tick().await;
+                        self.tick().await;
+                        return;
                     }
-                    while let Some(command) =
-                        commands.as_mut().and_then(|rx| rx.try_recv().ok())
-                    {
-                        self.handle_delegated(command).await;
+                    // A delegated task must not wait behind a long poll.
+                    // Polling only reads from the stored cursor, so dropping
+                    // a poll in favour of a command loses nothing; processing
+                    // the polled messages is never interrupted.
+                    let step = tokio::select! {
+                        biased;
+                        Some(command) = delegated::recv_command(&mut commands) => Err(command),
+                        _ = ticker.tick() => Ok(()),
+                    };
+                    let polled = match step {
+                        Err(command) => {
+                            self.handle_delegated(command).await;
+                            return;
+                        }
+                        Ok(()) => tokio::select! {
+                            biased;
+                            Some(command) = delegated::recv_command(&mut commands) => Err(command),
+                            polled = self.poll_once() => Ok(polled),
+                        },
+                    };
+                    match polled {
+                        Err(command) => self.handle_delegated(command).await,
+                        Ok(Some((messages, complete))) => {
+                            self.process_messages(messages, complete).await;
+                        }
+                        Ok(None) => {}
                     }
                 };
                 if wait_for_channel_shutdown_or(&mut shutdown, poll)
@@ -649,6 +672,14 @@ impl Gateway {
     }
 
     async fn tick(&mut self) {
+        if let Some((msgs, complete_snapshot)) = self.poll_once().await {
+            self.process_messages(msgs, complete_snapshot).await;
+        }
+    }
+
+    /// Reads new messages after the stored cursor. Changes no state, so it is
+    /// safe to drop while it waits.
+    async fn poll_once(&self) -> Option<(Vec<RawMessage>, bool)> {
         let since = match self.store.lock().unwrap().cursor(self.channel.id()) {
             Ok(cursor) => cursor,
             Err(error) => {
@@ -656,19 +687,17 @@ impl Gateway {
                     "{} cursor read error; polling paused: {error:#}",
                     self.channel.id()
                 );
-                return;
+                return None;
             }
         };
         let msgs = match self.channel.poll(since).await {
             Ok(messages) => messages,
             Err(e) => {
                 error!("{} poll error: {e}", self.channel.id());
-                return;
+                return None;
             }
         };
-
-        let complete_snapshot = self.channel.poll_is_complete_snapshot();
-        self.process_messages(msgs, complete_snapshot).await;
+        Some((msgs, self.channel.poll_is_complete_snapshot()))
     }
 
     #[cfg(test)]
@@ -1128,11 +1157,8 @@ impl Gateway {
             Ok(Some(thread)) => thread,
             Ok(None) | Err(_) => {
                 warn!("a2a: owner conversation unknown; task {task_id} failed");
-                let _ = delegated::mark_failed(
-                    &runtime,
-                    &task_id,
-                    crate::a2a_tasks::reason::NOT_READY,
-                );
+                let _ =
+                    delegated::mark_failed(&runtime, &task_id, crate::a2a_tasks::reason::NOT_READY);
                 return;
             }
         };
@@ -1159,11 +1185,8 @@ impl Gateway {
             Ok(route) => route.backend,
             Err(error) => {
                 error!("[{thread}] a2a task route error: {error}");
-                let _ = delegated::mark_failed(
-                    &runtime,
-                    &task_id,
-                    crate::a2a_tasks::reason::INVALID,
-                );
+                let _ =
+                    delegated::mark_failed(&runtime, &task_id, crate::a2a_tasks::reason::INVALID);
                 return;
             }
         };
@@ -1176,7 +1199,10 @@ impl Gateway {
         {
             warn!("[{thread}] a2a task notice not delivered");
         }
-        info!("[{thread}] a2a task {task_id} queued; routing to {}", backend.as_str());
+        info!(
+            "[{thread}] a2a task {task_id} queued; routing to {}",
+            backend.as_str()
+        );
         let job = Job {
             row_id: runtime.next_row_id(),
             inbound_id,

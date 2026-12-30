@@ -28,6 +28,10 @@ root.
 | `push a2a serve` | Serve the assistant to other agents over A2A (opt-in, listens on `[a2a_server] bind`) |
 | `push a2a run <peer\|card-url>` | Send a prompt from standard input to a remote A2A agent and print its final reply |
 | `push a2a peers` | List the remote A2A agents configured under `[a2a_peers]` |
+| `push a2a status <peer\|card-url> <task-id>` | Show the state of a remote A2A task |
+| `push a2a cancel <peer\|card-url> <task-id>` | Cancel a remote A2A task |
+| `push a2a task waiting` | Run by the agent: mark the running delegated task as waiting for the owner |
+| `push a2a task pr <owner/repo> <number>` | Run by the agent: attach a pull request to the delegated task |
 
 Examples:
 
@@ -77,6 +81,8 @@ and never opens a listening port. A URL target needs no Push configuration; a pe
 | `--skill <id>` | none | Require this skill on the card and pass it as `push.skill` message metadata |
 | `--timeout <duration>` | `15m` | Give up after this long and send a best-effort `CancelTask` |
 | `--poll-interval <duration>` | `2s` | First poll delay; doubles up to 30 seconds |
+| `--no-wait` | off | Return as soon as the remote accepted the task and print its task id |
+| `--message-id <id>` | random | A2A `messageId` to send; resending the same id returns the same task instead of starting a second one |
 
 The prompt is read from standard input and limited to 64 KiB. The process
 exits zero only when the remote task completed. With `--json`, success and
@@ -94,16 +100,40 @@ failure both print one object on standard output:
 }
 ```
 
-`status` is one of `succeeded`, `rejected`, `failed`, `timed_out`, or
-`cancelled`. Non-success results add a stable `error` code
+`status` is one of `succeeded`, `accepted` (only with `--no-wait`), `rejected`,
+`failed`, `timed_out`, or `cancelled`. A remote task that waits for input
+(`TASK_STATE_INPUT_REQUIRED`) is not final: Push keeps polling until it ends or
+the timeout expires. Non-success results add a stable `error` code
 (`invalid_prompt`, `prompt_too_large`, `missing_credential`,
 `invalid_card_url`, `unknown_skill`, `insecure_endpoint`, `unsupported_card`,
 `remote_unreachable`, `remote_unauthorized`, `remote_error`, `remote_failed`,
-`remote_rejected`, `remote_cancelled`, `remote_input_required`,
-`remote_auth_required`, `output_too_large`, or `timed_out`) and a `message`.
+`remote_rejected`, `remote_cancelled`, `remote_auth_required`, `output_too_large`, or `timed_out`) and a `message`.
 Non-text remote parts are shown as placeholders such as
 `[file: report.pdf, application/pdf, 1024 bytes]` and are not downloaded. See
 the [A2A design](../a2a/design.md) for the full contract.
+
+`push a2a status <peer|card-url> <task-id>` and `push a2a cancel <peer|card-url> <task-id>` take the same
+target and `--token-env` as `push a2a run`. They print the task id, its state
+(`working`, `waiting`, `completed`, `failed`, `rejected`, or `canceled`), the
+machine reason, and a pull request link when the remote sets one. With
+`--json`:
+
+```json
+{
+  "task_id": "9b2e...",
+  "state": "completed",
+  "pr": {"repo": "owner/repo", "number": 42, "url": "https://github.com/owner/repo/pull/42"}
+}
+```
+
+On error the object has `error` (`task_not_found`, `task_not_cancelable`,
+`remote_unauthorized`, `remote_error`, or a connection code from `push a2a run`)
+and `message`, and the process exits non-zero.
+
+`push a2a task waiting` and `push a2a task pr <owner/repo> <number>` are for the
+agent during a [delegated task](../configuration.md#delegated-a2a-tasks). They
+apply to the task that is running or waiting and print its id. `pr` accepts only
+repositories listed in `[a2a_server] pr_link_repos`.
 
 `push a2a serve` is the only command that opens a listening port. It requires
 an `[a2a_server]` section and runs until interrupted. See

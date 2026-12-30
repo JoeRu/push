@@ -185,12 +185,11 @@ impl RequestHandler for OwnerHandler {
         };
         if !known_owner {
             // Admission happened first so a retried messageId stays stable.
-            tracing::warn!(
-                "a2a: owner conversation unknown; send one message to the bot first"
-            );
-            let _ = runtime
-                .db()
-                .finish(&task.id, State::Rejected, Some(reason::NOT_READY), now_ms());
+            tracing::warn!("a2a: owner conversation unknown; send one message to the bot first");
+            let _ =
+                runtime
+                    .db()
+                    .finish(&task.id, State::Rejected, Some(reason::NOT_READY), now_ms());
             return Ok(SendMessageResponse::Task(self.refreshed(&task.id)?));
         }
         if self
@@ -202,9 +201,10 @@ impl RequestHandler for OwnerHandler {
             .await
             .is_err()
         {
-            let _ = runtime
-                .db()
-                .finish(&task.id, State::Failed, Some(reason::AGENT_ERROR), now_ms());
+            let _ =
+                runtime
+                    .db()
+                    .finish(&task.id, State::Failed, Some(reason::AGENT_ERROR), now_ms());
             return Ok(SendMessageResponse::Task(self.refreshed(&task.id)?));
         }
         tracing::info!("a2a: task {} accepted", task.id);
@@ -216,7 +216,9 @@ impl RequestHandler for OwnerHandler {
         _params: &ServiceParams,
         _req: SendMessageRequest,
     ) -> Result<BoxStream<'static, Result<StreamResponse, A2AError>>, A2AError> {
-        Err(A2AError::unsupported_operation("streaming is not supported"))
+        Err(A2AError::unsupported_operation(
+            "streaming is not supported",
+        ))
     }
 
     async fn get_task(
@@ -232,7 +234,9 @@ impl RequestHandler for OwnerHandler {
         _params: &ServiceParams,
         _req: ListTasksRequest,
     ) -> Result<ListTasksResponse, A2AError> {
-        Err(A2AError::unsupported_operation("listing tasks is not supported"))
+        Err(A2AError::unsupported_operation(
+            "listing tasks is not supported",
+        ))
     }
 
     async fn cancel_task(
@@ -261,7 +265,9 @@ impl RequestHandler for OwnerHandler {
         _params: &ServiceParams,
         _req: SubscribeToTaskRequest,
     ) -> Result<BoxStream<'static, Result<StreamResponse, A2AError>>, A2AError> {
-        Err(A2AError::unsupported_operation("subscriptions are not supported"))
+        Err(A2AError::unsupported_operation(
+            "subscriptions are not supported",
+        ))
     }
 
     async fn create_push_config(
@@ -306,6 +312,11 @@ impl RequestHandler for OwnerHandler {
 }
 
 impl OwnerHandler {
+    #[cfg(test)]
+    pub(crate) fn view_for_test(&self, task: &TaskRow) -> Task {
+        self.view(task)
+    }
+
     fn refreshed(&self, id: &str) -> Result<Task, A2AError> {
         let task = self
             .runtime
@@ -335,8 +346,7 @@ pub(crate) fn router(
         settings,
         "Accepts a task in plain text. The reply goes to the assistant's owner; callers only see the task state.",
     );
-    a2a_server::agent_card::agent_card_router(Arc::new(StaticAgentCard::new(card)))
-        .merge(protected)
+    a2a_server::agent_card::agent_card_router(Arc::new(StaticAgentCard::new(card))).merge(protected)
 }
 
 /// Starts the listener. An error here leaves the gateway running.
@@ -346,10 +356,7 @@ pub(crate) async fn serve(
     commands: mpsc::Sender<Command>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
-    let server_cfg = cfg
-        .a2a_server
-        .as_ref()
-        .context("no [a2a_server] section")?;
+    let server_cfg = cfg.a2a_server.as_ref().context("no [a2a_server] section")?;
     let settings = settings(server_cfg, |name| std::env::var(name).ok())?;
     let app = router(
         &settings,
@@ -373,6 +380,30 @@ pub(crate) async fn serve(
         })
         .await
         .context("A2A listener")
+}
+
+/// `push a2a task waiting|pr`: called by the agent during a delegated task.
+/// Returns the task id it applied to.
+pub(crate) fn agent_task_command(cfg: &Config, command: &crate::A2aTaskCommand) -> Result<String> {
+    let server = cfg
+        .a2a_server
+        .as_ref()
+        .filter(|server| server.delivery == crate::config::A2aDelivery::Owner)
+        .context("delegated A2A tasks are not enabled ([a2a_server] delivery = \"owner\")")?;
+    let db = crate::a2a_tasks::TaskDb::open(&cfg.paths.database)?;
+    let task = db
+        .current_for_agent()?
+        .context("no delegated A2A task is running or waiting")?;
+    match command {
+        crate::A2aTaskCommand::Waiting => db.mark_waiting(&task.id, now_ms())?,
+        crate::A2aTaskCommand::Pr { repo, number } => {
+            if !server.pr_link_repos.iter().any(|allowed| allowed == repo) {
+                anyhow::bail!("{repo} is not in [a2a_server] pr_link_repos");
+            }
+            db.set_pr(&task.id, repo, *number, now_ms())?;
+        }
+    }
+    Ok(task.id)
 }
 
 #[cfg(test)]

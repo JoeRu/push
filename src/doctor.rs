@@ -86,9 +86,76 @@ fn run_checks(cfg: &config::Config) -> CheckReport {
         Err(e) => checks.push(Check::fail("channels", e.to_string())),
     }
     check_scheduled_delivery(cfg, &mut checks);
+    check_a2a_listener(cfg, &mut checks);
     check_bins(cfg, &mut checks);
     check_voice(cfg, &mut checks);
     CheckReport { checks }
+}
+
+/// Not part of the gateway preflight: the chat keeps working without it.
+const A2A_LISTENER_CHECK: &str = "A2A listener";
+
+fn check_a2a_listener(cfg: &config::Config, checks: &mut Vec<Check>) {
+    let Some(server) = cfg
+        .a2a_server
+        .as_ref()
+        .filter(|server| server.delivery == config::A2aDelivery::Owner)
+    else {
+        return;
+    };
+    let settings = match crate::a2a_server::settings(server, |name| std::env::var(name).ok()) {
+        Ok(settings) => settings,
+        Err(error) => {
+            checks.push(Check::fail(A2A_LISTENER_CHECK, format!("{error:#}")));
+            return;
+        }
+    };
+    match std::net::TcpListener::bind(settings.bind) {
+        Ok(_) => checks.push(Check::pass(
+            A2A_LISTENER_CHECK,
+            format!(
+                "{} is free; `push` will accept delegated tasks there",
+                settings.bind
+            ),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            if serves_push_card(settings.bind) {
+                checks.push(Check::pass(
+                    A2A_LISTENER_CHECK,
+                    format!("accepting delegated tasks on {}", settings.bind),
+                ));
+            } else {
+                checks.push(Check::fail(
+                    A2A_LISTENER_CHECK,
+                    format!("{} is used by another program", settings.bind),
+                ));
+            }
+        }
+        Err(error) => checks.push(Check::fail(
+            A2A_LISTENER_CHECK,
+            format!("cannot listen on {}: {error}", settings.bind),
+        )),
+    }
+}
+
+/// True if something on `addr` answers the agent card request like Push.
+fn serves_push_card(addr: std::net::SocketAddr) -> bool {
+    use std::io::{Read, Write};
+    let timeout = std::time::Duration::from_secs(2);
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&addr, timeout) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    if stream
+        .write_all(b"GET /.well-known/agent-card.json HTTP/1.0\r\nHost: localhost\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut body = Vec::new();
+    let _ = stream.take(64 * 1024).read_to_end(&mut body);
+    String::from_utf8_lossy(&body).contains("supportedInterfaces")
 }
 
 fn check_scheduled_delivery(cfg: &config::Config, checks: &mut Vec<Check>) {
@@ -483,7 +550,9 @@ impl CheckReport {
 
     fn preflight_is_ok(&self) -> bool {
         self.checks.iter().all(|check| {
-            !matches!(check.status, CheckStatus::Fail) || check.name == "scheduled delivery"
+            !matches!(check.status, CheckStatus::Fail)
+                || check.name == "scheduled delivery"
+                || check.name == A2A_LISTENER_CHECK
         })
     }
 

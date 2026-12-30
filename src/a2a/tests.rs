@@ -83,11 +83,13 @@ fn task(state: TaskState, status_text: Option<&str>, artifacts: Vec<&str>) -> Ta
 }
 
 async fn drive_fake(fake: &Fake, timeout: Duration) -> RunResult {
+    let mut opts = parse_run_args(&["https://agent.example"]).unwrap();
+    opts.skill = Some("research".to_string());
     drive(
         fake,
         "run-1",
         "hello",
-        Some("research"),
+        &opts,
         timeout,
         Duration::from_millis(10),
     )
@@ -149,11 +151,6 @@ async fn direct_message_reply_succeeds_without_polling() {
 #[tokio::test]
 async fn interrupted_and_failed_states_map_to_stable_codes() {
     for (state, status, code) in [
-        (
-            TaskState::InputRequired,
-            RunStatus::Failed,
-            "remote_input_required",
-        ),
         (
             TaskState::AuthRequired,
             RunStatus::Failed,
@@ -518,4 +515,56 @@ fn peer_defaults_fill_only_unset_flags() {
     let error = unknown.resolve_peer(&cfg).unwrap_err().to_string();
     assert!(error.contains("configured peers: reviewer"), "{error}");
     assert!(!is_peer_name("https://x.example"));
+}
+
+#[tokio::test]
+async fn input_required_keeps_polling_until_the_task_finishes() {
+    let fake = Fake::new(
+        Ok(SendMessageResponse::Task(task(
+            TaskState::InputRequired,
+            None,
+            vec![],
+        ))),
+        vec![Ok(task(TaskState::Completed, None, vec!["done"]))],
+    );
+    let result = drive_fake(&fake, Duration::from_secs(5)).await;
+    assert_eq!(result.status, RunStatus::Succeeded, "{result:?}");
+    assert_eq!(result.reply, "done");
+}
+
+#[tokio::test]
+async fn no_wait_returns_after_send_without_polling() {
+    let fake = Fake::new(
+        Ok(SendMessageResponse::Task(task(
+            TaskState::Working,
+            None,
+            vec![],
+        ))),
+        vec![],
+    );
+    let mut opts =
+        parse_run_args(&["https://agent.example", "--no-wait", "--message-id", "m-9"]).unwrap();
+    opts.skill = None;
+    let result = drive(
+        &fake,
+        "run-1",
+        "hello",
+        &opts,
+        Duration::from_secs(5),
+        Duration::from_millis(10),
+    )
+    .await;
+    assert_eq!(result.status, RunStatus::Accepted);
+    assert!(result.succeeded());
+    assert_eq!(result.remote_state.as_deref(), Some("TASK_STATE_WORKING"));
+}
+
+#[test]
+fn task_args_need_target_and_task_id() {
+    let (opts, task) = parse_task_args("status", &["peer", "t-1", "--token-env", "T"]).unwrap();
+    assert_eq!(opts.card_url, "peer");
+    assert_eq!(task, "t-1");
+    assert_eq!(opts.token_env.as_deref(), Some("T"));
+    assert!(parse_task_args("cancel", &["peer"]).is_err());
+    assert!(parse_task_args("cancel", &["peer", "t", "--bogus"]).is_err());
 }
