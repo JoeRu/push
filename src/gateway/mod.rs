@@ -44,6 +44,9 @@ struct Job {
     voice_attachment: Option<InboundVoice>,
     image_attachments: Vec<InboundImage>,
     approval_origin: AnswerOrigin,
+    /// Set for a delegated A2A task (owner delivery). Its `row_id` is a
+    /// synthetic negative id that never touches channel cursors.
+    a2a_task: Option<String>,
 }
 
 /// Shared, cheaply cloneable context handed to each worker task.
@@ -61,6 +64,7 @@ struct Ctx {
     audit: Arc<AuditLog>,
     voice: Option<Voice>,
     schedule_destination: Option<PrimaryDestination>,
+    delegated: Option<Arc<delegated::DelegatedRuntime>>,
     #[cfg(test)]
     setup_failure_replies: Arc<Mutex<Vec<String>>>,
     #[cfg(test)]
@@ -82,12 +86,20 @@ pub struct Gateway {
     poll_interval: Duration,
     queues: HashMap<String, WorkerQueue>,
     handles: Vec<JoinHandle<()>>,
+    commands: Option<mpsc::Receiver<delegated::Command>>,
 }
 
 pub struct GatewayGroup {
     gateways: Vec<Gateway>,
     primary_delivery: Option<PrimaryDeliveryConfig>,
     cfg: Config,
+    delegated: Option<DelegatedSetup>,
+}
+
+/// Owner-delivery A2A state prepared at startup, started in `run_until`.
+struct DelegatedSetup {
+    runtime: Arc<delegated::DelegatedRuntime>,
+    commands: mpsc::Sender<delegated::Command>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,8 +158,10 @@ impl GatewayGroup {
             gateways,
             primary_delivery: cfg.primary_delivery.clone(),
             cfg,
+            delegated: None,
         };
         let destination = group.primary_destination().ok();
+        group.prepare_delegated(destination.as_ref())?;
         let mut ledger = jobs::Ledger::open(&group.cfg.paths.database)?;
         if let Some(destination) = destination {
             let catalog = jobs::Catalog::load(&group.cfg)?;
@@ -168,6 +182,44 @@ impl GatewayGroup {
             audit_schedule_events(&gateway.ctx, &mut ledger);
         }
         Ok(group)
+    }
+
+    /// Sets up owner-delivery A2A tasks when configured. Interrupted tasks from
+    /// a previous run become `failed` here, before anything can start them.
+    fn prepare_delegated(&mut self, destination: Option<&PrimaryDestination>) -> Result<()> {
+        let Some(server) = self
+            .cfg
+            .a2a_server
+            .as_ref()
+            .filter(|server| server.delivery == crate::config::A2aDelivery::Owner)
+        else {
+            return Ok(());
+        };
+        let Some(destination) = destination else {
+            error!("a2a: delivery = \"owner\" needs a working primary_delivery; A2A listener disabled");
+            return Ok(());
+        };
+        let db = crate::a2a_tasks::TaskDb::open(&self.cfg.paths.database)?;
+        let interrupted = db.interrupt_active(now_ms())?;
+        if interrupted > 0 {
+            warn!("a2a: {interrupted} delegated task(s) were interrupted by a restart and marked failed");
+        }
+        let runtime = Arc::new(delegated::DelegatedRuntime::new(
+            db,
+            destination.channel.clone(),
+            destination.target.clone(),
+            server.waiting_timeout_dur()?,
+        ));
+        let (commands, receiver) = mpsc::channel(QUEUE_DEPTH);
+        let mut receiver = Some(receiver);
+        for gateway in &mut self.gateways {
+            gateway.ctx.delegated = Some(runtime.clone());
+            if gateway.channel.id() == destination.channel {
+                gateway.commands = receiver.take();
+            }
+        }
+        self.delegated = Some(DelegatedSetup { runtime, commands });
+        Ok(())
     }
 
     pub fn primary_destination(&self) -> Result<PrimaryDestination> {
@@ -241,6 +293,7 @@ impl GatewayGroup {
             .iter()
             .map(|gateway| (gateway.channel.id().to_string(), gateway.ctx.clone()))
             .collect::<HashMap<_, _>>();
+        let self_contexts = contexts.clone();
         let receiver = shutdown_rx.clone();
         let scheduler =
             tokio::spawn(async move { run_scheduler(scheduler, contexts, receiver).await });
@@ -256,8 +309,38 @@ impl GatewayGroup {
                 Ok(channel)
             });
         }
+        let mut a2a_tasks = Vec::new();
+        if let Some(setup) = self.delegated {
+            let owner_ctx = contexts_for_notices(&self_contexts, &setup.runtime.owner_channel);
+            if let Some(owner_ctx) = owner_ctx {
+                let target = setup.runtime.owner_target.clone();
+                let runtime = setup.runtime.clone();
+                let receiver = shutdown_rx.clone();
+                a2a_tasks.push(tokio::spawn(async move {
+                    delegated::maintain(runtime, DELEGATED_MAINTENANCE, receiver, move |text| {
+                        let ctx = owner_ctx.clone();
+                        let target = target.clone();
+                        async move { reply_to(&ctx, &target, &text).await }
+                    })
+                    .await;
+                }));
+            }
+            let cfg = self.cfg.clone();
+            let runtime = setup.runtime.clone();
+            let receiver = shutdown_rx.clone();
+            a2a_tasks.push(tokio::spawn(async move {
+                if let Err(error) =
+                    crate::a2a_owner::serve(&cfg, runtime, setup.commands, receiver).await
+                {
+                    error!("a2a: listener not available, chat continues without it: {error:#}");
+                }
+            }));
+        }
         drop(shutdown_rx);
         let result = coordinate_channel_tasks(tasks, shutdown_tx, shutdown).await;
+        for task in a2a_tasks {
+            let _ = task.await;
+        }
         match scheduler.await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => error!("job scheduler stopped: {error:#}"),
@@ -415,6 +498,7 @@ impl Gateway {
             assistant_dir: cfg.assistant_dir.clone(),
             audit,
             schedule_destination: None,
+            delegated: None,
             #[cfg(not(test))]
             voice: Voice::from_config(&cfg),
             #[cfg(test)]
@@ -440,6 +524,7 @@ impl Gateway {
             poll_interval,
             queues: HashMap::new(),
             handles: Vec::new(),
+            commands: None,
         })
     }
 
@@ -482,10 +567,20 @@ impl Gateway {
                 self.poll_interval
             );
 
+            let mut commands = self.commands.take();
             loop {
                 let poll = async {
-                    ticker.tick().await;
-                    self.tick().await;
+                    tokio::select! {
+                        _ = ticker.tick() => self.tick().await,
+                        Some(command) = delegated::recv_command(&mut commands) => {
+                            self.handle_delegated(command).await;
+                        }
+                    }
+                    while let Some(command) =
+                        commands.as_mut().and_then(|rx| rx.try_recv().ok())
+                    {
+                        self.handle_delegated(command).await;
+                    }
                 };
                 if wait_for_channel_shutdown_or(&mut shutdown, poll)
                     .await
@@ -672,6 +767,18 @@ impl Gateway {
                 continue;
             }
             if let Some((thread, target)) = self.channel.accept(m) {
+                if let Some(runtime) = &self.ctx.delegated {
+                    if runtime.is_owner(self.channel.id(), &target) {
+                        if let Err(error) = runtime.db().set_owner_thread(
+                            self.channel.id(),
+                            &target,
+                            &thread,
+                            now_ms(),
+                        ) {
+                            warn!("a2a: could not remember the owner conversation: {error:#}");
+                        }
+                    }
+                }
                 let deferred = {
                     let mut store = self.store.lock().unwrap();
                     self.channel.should_defer(m, &mut store)
@@ -900,6 +1007,7 @@ impl Gateway {
                     voice_attachment: m.voice.clone(),
                     image_attachments: m.images.clone(),
                     approval_origin,
+                    a2a_task: None,
                 };
                 if job.image_attachments.is_empty() && job.text.trim().eq_ignore_ascii_case("/stop")
                 {
@@ -1004,6 +1112,112 @@ impl Gateway {
                         false
                     }
                 }
+            }
+        }
+    }
+
+    /// Puts a delegated task into the owner's conversation queue.
+    async fn handle_delegated(&mut self, command: delegated::Command) {
+        let Some(runtime) = self.ctx.delegated.clone() else {
+            return;
+        };
+        let delegated::Command::Enqueue { task_id, prompt } = command;
+        let channel = self.channel.id();
+        let target = runtime.owner_target.clone();
+        let thread = match runtime.db().owner_thread(channel, &target) {
+            Ok(Some(thread)) => thread,
+            Ok(None) | Err(_) => {
+                warn!("a2a: owner conversation unknown; task {task_id} failed");
+                let _ = delegated::mark_failed(
+                    &runtime,
+                    &task_id,
+                    crate::a2a_tasks::reason::NOT_READY,
+                );
+                return;
+            }
+        };
+        let text = delegated::delegated_prompt(&task_id, &prompt);
+        let inbound_id = match self.ctx.history.lock().unwrap().record_inbound(
+            channel,
+            &thread,
+            &format!("a2a:{task_id}"),
+            &text,
+        ) {
+            Ok(id) => id,
+            Err(error) => {
+                error!("[{thread}] a2a task history write failed: {error:#}");
+                let _ = delegated::mark_failed(
+                    &runtime,
+                    &task_id,
+                    crate::a2a_tasks::reason::AGENT_ERROR,
+                );
+                return;
+            }
+        };
+        let route_threads = self.channel.route_thread_groups(&thread);
+        let backend = match self.cfg.route_for_message(channel, &route_threads) {
+            Ok(route) => route.backend,
+            Err(error) => {
+                error!("[{thread}] a2a task route error: {error}");
+                let _ = delegated::mark_failed(
+                    &runtime,
+                    &task_id,
+                    crate::a2a_tasks::reason::INVALID,
+                );
+                return;
+            }
+        };
+        if !reply_to(
+            &self.ctx,
+            &target,
+            &delegated::accepted_notice(&task_id, &prompt),
+        )
+        .await
+        {
+            warn!("[{thread}] a2a task notice not delivered");
+        }
+        info!("[{thread}] a2a task {task_id} queued; routing to {}", backend.as_str());
+        let job = Job {
+            row_id: runtime.next_row_id(),
+            inbound_id,
+            thread: thread.clone(),
+            target: target.clone(),
+            backend,
+            text,
+            reply_with_voice: false,
+            voice_attachment: None,
+            image_attachments: Vec::new(),
+            approval_origin: AnswerOrigin {
+                channel: channel.to_string(),
+                thread_key: thread.clone(),
+                sender_key: "a2a".to_string(),
+                chat_key: target,
+            },
+            a2a_task: Some(task_id.clone()),
+        };
+        if !self.queues.contains_key(&thread) {
+            self.spawn_worker(thread, vec![job]);
+            return;
+        }
+        let queue = self.queues.get(&thread).unwrap();
+        queue.state.lock().unwrap().pending.push_back(job.clone());
+        match queue.jobs.try_send(job) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Closed(_)) => self.recover_closed_worker(&thread),
+            Err(mpsc::error::TrySendError::Full(job)) => {
+                queue
+                    .state
+                    .lock()
+                    .unwrap()
+                    .pending
+                    .retain(|pending| pending.row_id != job.row_id);
+                warn!("[{thread}] queue full; a2a task {task_id} rejected");
+                let _ = runtime.db().finish(
+                    &task_id,
+                    crate::a2a_tasks::TaskState::Rejected,
+                    Some(crate::a2a_tasks::reason::BUSY),
+                    now_ms(),
+                );
             }
         }
     }
@@ -1460,7 +1674,15 @@ async fn shutdown_signal() {
     }
 }
 
+pub(crate) mod delegated;
 mod worker;
+
+/// How often owner notices, waiting timeouts and pruning are handled.
+const DELEGATED_MAINTENANCE: Duration = Duration::from_secs(30);
+
+fn contexts_for_notices(contexts: &HashMap<String, Ctx>, channel: &str) -> Option<Ctx> {
+    contexts.get(channel).cloned()
+}
 
 #[cfg(test)]
 pub(crate) mod tests;

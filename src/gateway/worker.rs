@@ -30,13 +30,41 @@ pub(super) async fn run(
 ) {
     while let Some(job) = rx.recv().await {
         let row_id = job.row_id;
+        let a2a_task = job.a2a_task.clone();
+        let owner_turn = a2a_task.is_none()
+            && ctx
+                .delegated
+                .as_ref()
+                .is_some_and(|runtime| runtime.is_owner(ctx.channel.id(), &job.target));
         {
             let mut state = state.lock().unwrap();
             state.current_row = Some(row_id);
             state.retained_rows.remove(&row_id);
         }
-        handle_with_interrupt(&ctx, job, interrupt(&mut cancel, row_id)).await;
+        match (&a2a_task, &ctx.delegated) {
+            (Some(task_id), Some(runtime)) => {
+                if runtime.start(task_id) {
+                    let stop = runtime.cancel_handle(task_id);
+                    let interrupted = async {
+                        tokio::select! {
+                            _ = interrupt(&mut cancel, row_id) => {}
+                            _ = stop.notified() => {}
+                        }
+                    };
+                    handle_with_interrupt(&ctx, job, interrupted).await;
+                    runtime.settle_run(task_id, row_id);
+                } else {
+                    info!("[{}] a2a task {task_id} no longer runnable; skipped", job.thread);
+                }
+            }
+            _ => handle_with_interrupt(&ctx, job, interrupt(&mut cancel, row_id)).await,
+        }
         let completed = !ctx.ack.lock().unwrap().in_flight.contains(&row_id);
+        if owner_turn && completed {
+            if let Some(runtime) = &ctx.delegated {
+                runtime.settle_owner_turn();
+            }
+        }
         let mut state = state.lock().unwrap();
         state.current_row = None;
         if completed {
@@ -807,12 +835,18 @@ async fn complete_setup_failure(ctx: &Ctx, job: &Job, reply: &str) {
             return;
         }
     }
-    audit(ctx, ctx.audit.completed(job.row_id, "setup_failed"));
-    complete_row(&ctx.store, &ctx.ack, ctx.channel.id(), job.row_id);
+    complete_job(ctx, job, "setup_failed");
 }
 
 fn complete_job(ctx: &Ctx, job: &Job, reason: &str) {
     audit(ctx, ctx.audit.completed(job.row_id, reason));
+    if job.a2a_task.is_some() {
+        // Delegated tasks have no channel row; the worker settles the task.
+        if let Some(runtime) = &ctx.delegated {
+            runtime.record_completion(job.row_id, reason);
+        }
+        return;
+    }
     complete_row(&ctx.store, &ctx.ack, ctx.channel.id(), job.row_id);
 }
 

@@ -3,6 +3,7 @@
 //! coding-agent backend, and texts the reply back.
 
 mod a2a;
+mod a2a_owner;
 mod a2a_server;
 mod a2a_tasks;
 mod agent;

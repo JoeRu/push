@@ -144,6 +144,13 @@ pub(crate) fn settings(
 }
 
 pub(crate) fn agent_card(settings: &ServerSettings) -> AgentCard {
+    agent_card_with(
+        settings,
+        "Send a request in plain text; the assistant replies with one final answer.",
+    )
+}
+
+pub(crate) fn agent_card_with(settings: &ServerSettings, skill_description: &str) -> AgentCard {
     let rpc_url = format!(
         "{}{RPC_PATH}",
         settings.public_url.as_str().trim_end_matches('/')
@@ -161,7 +168,7 @@ pub(crate) fn agent_card(settings: &ServerSettings) -> AgentCard {
         "skills": [{
             "id": "assistant",
             "name": "Assistant",
-            "description": "Send a request in plain text; the assistant replies with one final answer.",
+            "description": skill_description,
             "tags": ["assistant"],
         }],
         "securitySchemes": {
@@ -193,7 +200,7 @@ pub(crate) fn router<R: AgentRun>(
         .merge(protected)
 }
 
-async fn require_bearer(
+pub(crate) async fn require_bearer(
     State(expected): State<Arc<[u8; 32]>>,
     request: Request,
     next: Next,

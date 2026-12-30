@@ -228,6 +228,7 @@ fn setup_failure_ctx(
             "imessage",
         )),
         schedule_destination: None,
+        delegated: None,
         voice: None,
         setup_failure_replies: Arc::new(Mutex::new(Vec::new())),
         sent_replies: Arc::new(Mutex::new(Vec::new())),
@@ -254,6 +255,7 @@ fn setup_failure_job(row_id: i64) -> Job {
             sender_key: "me".to_string(),
             chat_key: "me".to_string(),
         },
+        a2a_task: None,
     }
 }
 
@@ -2801,6 +2803,7 @@ async fn closed_worker_queue_is_recovered_without_another_message() {
             sender_key: "me@icloud.com".to_string(),
             chat_key: "me@icloud.com".to_string(),
         },
+        a2a_task: None,
     };
 
     let (jobs, rx) = mpsc::channel(QUEUE_DEPTH);
@@ -3111,6 +3114,7 @@ async fn stop_targets_the_current_row_ahead_of_retained_failures() {
             sender_key: "me@icloud.com".to_string(),
             chat_key: "me@icloud.com".to_string(),
         },
+        a2a_task: None,
     };
     let inbound_ids = ["failed", "active", "/stop"]
         .into_iter()
