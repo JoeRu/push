@@ -137,6 +137,12 @@ target = "12"
 
 Stickers, files, videos, locations, webxdc apps and group chats are refused.
 
+## Copy blocks
+
+A closed, top-level fenced code block with the info string `copy` is sent as its
+own message that holds only the block content. The rules are the same as for
+[Telegram copy blocks](../telegram.md#copy-blocks).
+
 ## Test before you rely on it
 
 A short end-to-end check with a throwaway relay account:

@@ -50,6 +50,28 @@ Doctor validates that a token is available without displaying its value. A
 Telegram-only preflight does not open `chat.db` and does not require macOS or
 `osascript`.
 
+## Copy Blocks
+
+A fenced code block with the info string `copy` marks text you want to copy or
+forward, such as a prompt or a command:
+
+````markdown
+Please forward this:
+
+```copy
+restart the demo
+```
+````
+
+Push sends the block as its own message, containing only the block content and
+no formatting. The text before and after it arrives as separate messages in the
+same order. Ask your assistant to use these blocks, for example in its
+`SOUL.md`.
+
+The block must be closed and must not sit inside a list, a quote, or another
+code block. An empty block is dropped. A block longer than the message limit is
+split like other text.
+
 ## Image Messages
 
 Send the bot a Telegram photo or an image document with Claude Code, Codex, or

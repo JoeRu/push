@@ -16,6 +16,7 @@ mod claude;
 mod cli_json;
 mod codex;
 mod config;
+mod copy_blocks;
 mod deltachat;
 mod doctor;
 mod gateway;

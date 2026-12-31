@@ -652,13 +652,7 @@ impl ChannelContract for Telegram {
     }
 
     fn outbound_chunks(&self, text: &str, _marker: &str) -> Vec<OutboundChunk> {
-        crate::telegram::split_text(text)
-            .into_iter()
-            .map(|text| OutboundChunk {
-                text,
-                rich_markdown: true,
-            })
-            .collect()
+        copyable_chunks(text, true)
     }
 
     async fn send_chunk(&self, target: &str, chunk: &OutboundChunk) -> Result<()> {
@@ -858,13 +852,7 @@ impl ChannelContract for DeltaChat {
     }
 
     fn outbound_chunks(&self, text: &str, _marker: &str) -> Vec<OutboundChunk> {
-        crate::telegram::split_text(text)
-            .into_iter()
-            .map(|text| OutboundChunk {
-                text,
-                rich_markdown: false,
-            })
-            .collect()
+        copyable_chunks(text, false)
     }
 
     async fn send_chunk(&self, target: &str, chunk: &OutboundChunk) -> Result<()> {
@@ -892,6 +880,28 @@ impl ChannelContract for DeltaChat {
             exhausted_retry_delay: Duration::from_secs(10),
         }
     }
+}
+
+/// Chunks for Telegram and Delta Chat, where each copy block is its own plain
+/// message. `rich` says whether the channel formats the remaining text.
+fn copyable_chunks(text: &str, rich: bool) -> Vec<OutboundChunk> {
+    let chunks = |text: &str, rich_markdown: bool| {
+        crate::telegram::split_text(text)
+            .into_iter()
+            .map(move |text| OutboundChunk {
+                text,
+                rich_markdown,
+            })
+    };
+    let Some(parts) = crate::copy_blocks::split(text) else {
+        return chunks(text, rich).collect();
+    };
+    parts
+        .iter()
+        .flat_map(|part| chunks(&part.text, rich && !part.copy))
+        // Providers reject blank messages, which would stall the delivery.
+        .filter(|chunk| !chunk.text.trim().is_empty())
+        .collect()
 }
 
 fn common_reject_reason(message: &RawMessage) -> Option<&'static str> {
@@ -1257,5 +1267,123 @@ mod tests {
             channel.outbound_chunks("hello", "\n\n-- sent by push")[0].text,
             "hello\n\n-- sent by push"
         );
+    }
+
+    fn deltachat() -> Channel {
+        let mut cfg = crate::test_support::test_config();
+        cfg.deltachat = Some(crate::deltachat::DeltaChatConfig {
+            rpc_server: crate::deltachat::DEFAULT_RPC_SERVER.to_string(),
+            account_qr_env: None,
+            addr: None,
+            password_env: None,
+            display_name: crate::deltachat::DEFAULT_DISPLAY_NAME.to_string(),
+            allowed_fingerprints: Vec::new(),
+            data_dir: None,
+        });
+        Channel::DeltaChat(DeltaChat::new(&cfg).unwrap())
+    }
+
+    /// Chunk text plus whether the channel may format it.
+    fn chunks(channel: &Channel, text: &str) -> Vec<(String, bool)> {
+        channel
+            .outbound_chunks(text, "")
+            .into_iter()
+            .map(|chunk| (chunk.text, chunk.rich_markdown))
+            .collect()
+    }
+
+    fn rich(text: &str) -> (String, bool) {
+        (text.to_string(), true)
+    }
+
+    fn plain(text: &str) -> (String, bool) {
+        (text.to_string(), false)
+    }
+
+    #[test]
+    fn telegram_sends_a_copy_block_as_its_own_plain_message() {
+        let text = "Forward this:\n\n```copy\n**deploy** <now>\n  indented\n```\n\nThanks.";
+
+        assert_eq!(
+            chunks(&telegram(), text),
+            [
+                rich("Forward this:"),
+                plain("**deploy** <now>\n  indented"),
+                rich("Thanks."),
+            ]
+        );
+        assert_eq!(
+            telegram().scheduled_outbound_chunks(text, ""),
+            telegram().outbound_chunks(text, "")
+        );
+    }
+
+    #[test]
+    fn deltachat_sends_a_copy_block_as_its_own_message() {
+        assert_eq!(
+            chunks(&deltachat(), "Before\n```copy\norder\n```\nAfter"),
+            [plain("Before"), plain("order"), plain("After")]
+        );
+    }
+
+    #[test]
+    fn several_copy_blocks_give_several_messages_in_order() {
+        assert_eq!(
+            chunks(
+                &telegram(),
+                "```copy\none\n```\n\n```copy\ntwo\n```\nbetween\n~~~copy\nthree\n~~~"
+            ),
+            [plain("one"), plain("two"), rich("between"), plain("three")]
+        );
+    }
+
+    #[test]
+    fn text_without_a_closed_top_level_copy_block_stays_as_it_is() {
+        for text in [
+            "```rust\nlet x = 1;\n```",
+            "```copy\nunclosed",
+            "```copy\nan indented fence does not close\n    ```",
+            "````copy\nshorter fence does not close\n```",
+            "- item\n\n  ```copy\n  in a list\n  ```",
+            "> ```copy\n> quoted\n> ```",
+            "````markdown\n```copy\nan example\n```\n````",
+            "```copytext\nother\n```",
+        ] {
+            assert_eq!(chunks(&telegram(), text), [rich(text)], "{text}");
+        }
+    }
+
+    #[test]
+    fn empty_copy_blocks_and_blank_text_between_blocks_are_dropped() {
+        assert_eq!(
+            chunks(&telegram(), "a\n```copy\n```\nb\n```copy\n  \n```"),
+            [rich("a"), rich("b")]
+        );
+    }
+
+    #[test]
+    fn a_reply_of_only_empty_copy_blocks_is_still_delivered_as_text() {
+        let text = "```copy\n```";
+
+        assert_eq!(chunks(&telegram(), text), [rich(text)]);
+    }
+
+    #[test]
+    fn a_long_copy_block_is_split_like_other_text() {
+        let limit = crate::telegram::TEXT_LIMIT;
+        let text = format!("```copy\n{}\n```", "x".repeat(limit + 1));
+
+        assert_eq!(
+            chunks(&telegram(), &text),
+            [plain(&"x".repeat(limit)), plain("x")]
+        );
+    }
+
+    #[test]
+    fn other_channels_keep_copy_blocks_unchanged() {
+        let text = "a\n```copy\nb\n```";
+
+        assert_eq!(chunks(&imessage(), text), [plain(text)]);
+        assert_eq!(chunks(&slack(), text).len(), 1);
     }
 }
