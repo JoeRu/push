@@ -32,6 +32,9 @@ root.
 | `push a2a cancel <peer\|card-url> <task-id>` | Cancel a remote A2A task |
 | `push a2a task waiting` | Run by the agent: mark the running delegated task as waiting for the owner |
 | `push a2a task pr <owner/repo> <number>` | Run by the agent: attach a pull request to the delegated task |
+| `push a2a request <action> [--commit <sha>] [--source <word>] [--hours <n>]` | Run by the agent: ask the dispatcher for an allowed action |
+| `push a2a request list` | Show open requests and those finished in the last 7 days |
+| `push a2a request drop <id>` | End an open request yourself (state `expired`, reason `dropped`) |
 
 Examples:
 
@@ -134,6 +137,14 @@ and `message`, and the process exits non-zero.
 agent during a [delegated task](../configuration.md#delegated-a2a-tasks). They
 apply to the task that is running or waiting and print its id. `pr` accepts only
 repositories listed in `[a2a_server] pr_link_repos`.
+
+`push a2a request action [--commit sha] [--source word] [--hours n]`,
+`push a2a request list`, and `push a2a request drop id` use the
+[outbox](../configuration.md#requests-to-the-dispatcher). The request command
+prints the new request id; with `--json` it prints `{"id", "state"}`. It fails
+if the action is not in `[a2a_server] requests` or a request for it is still
+open. `drop` is meant for you, not the agent, when the dispatcher will not
+answer any more.
 
 `push a2a serve` is the only command that opens a listening port. It requires
 an `[a2a_server]` section and runs until interrupted. See

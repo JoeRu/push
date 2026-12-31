@@ -10,7 +10,7 @@ use crate::approval::{parse_answer, AnswerOrigin, AnswerOutcome, NormalizedAnswe
 #[cfg(test)]
 use crate::approval::{DeliveryStatus as ApprovalDeliveryStatus, Question, QuestionState};
 
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 const RETIRED_JOB_APPROVAL_ERROR: &str = "job approval was removed; request direct job creation";
 const MAX_HISTORY_READ_BYTES: usize = 8 * 1024;
 const READ_TRUNCATED: &str = "\n[truncated by push while reading history]";
@@ -990,6 +990,26 @@ fn migrate(conn: &Connection) -> Result<()> {
                  PRIMARY KEY(channel, target)
              );
              PRAGMA user_version = 15;",
+        )?;
+    }
+    if version <= 15 {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS a2a_requests (
+                 id TEXT PRIMARY KEY,
+                 action TEXT NOT NULL,
+                 commit_sha TEXT,
+                 source TEXT,
+                 hours INTEGER,
+                 state TEXT NOT NULL,
+                 reason TEXT,
+                 notice_new INTEGER NOT NULL DEFAULT 0,
+                 notice_final INTEGER NOT NULL DEFAULT 0,
+                 created_ms INTEGER NOT NULL,
+                 updated_ms INTEGER NOT NULL
+             );
+             CREATE UNIQUE INDEX IF NOT EXISTS a2a_requests_one_open_per_action
+                 ON a2a_requests(action) WHERE state IN ('pending', 'asked', 'running');
+             PRAGMA user_version = 16;",
         )?;
     }
     conn.execute_batch("COMMIT;")?;

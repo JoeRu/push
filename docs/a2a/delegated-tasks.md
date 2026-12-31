@@ -187,7 +187,7 @@ keeps polling and reports `waiting` on the way.
 Builds of this branch report `0.11.0-a2a.N`, which sorts above release 0.10.0
 and is clearly not a release.
 
-## Outbox: requests to the dispatcher (proposal, not built)
+## Outbox: requests to the dispatcher (implemented)
 
 A project bot asks its dispatcher for something it may not do itself, for
 example a deploy. Push only records the request and its state; the dispatcher

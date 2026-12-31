@@ -56,6 +56,7 @@ fn config(bind: &str) -> A2aServerConfig {
         delivery: Default::default(),
         pr_link_repos: Vec::new(),
         waiting_timeout: None,
+        requests: Vec::new(),
     }
 }
 

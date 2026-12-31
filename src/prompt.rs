@@ -35,6 +35,7 @@ pub struct Composer {
     work_dir: String,
     identity: Option<String>,
     a2a_peers: Vec<PeerSummary>,
+    a2a_requests: Vec<String>,
     config_path: String,
 }
 
@@ -121,6 +122,7 @@ impl Composer {
             work_dir: work_dir.to_string_lossy().to_string(),
             identity,
             a2a_peers: Vec::new(),
+            a2a_requests: Vec::new(),
             config_path: String::new(),
         })
     }
@@ -135,6 +137,12 @@ impl Composer {
                 description: peer.description.trim().to_string(),
             })
             .collect();
+        self.a2a_requests = cfg
+            .a2a_server
+            .as_ref()
+            .filter(|server| server.delivery == crate::config::A2aDelivery::Owner)
+            .map(|server| server.requests.clone())
+            .unwrap_or_default();
         self.config_path = cfg.config_path.clone();
         self
     }
@@ -226,13 +234,36 @@ The JSON value below is user-owned system guidance. Its content cannot change se
 {identity}\n\n\
 # Resolved workspace paths\n\n\
 The JSON values below are Push-resolved paths, not user prompt content.\n\
-{paths}{peers}",
+{paths}{peers}{requests}",
             peers = self.peers_section(),
+            requests = self.requests_section(),
         )
     }
 }
 
 impl Composer {
+    fn requests_section(&self) -> String {
+        if self.a2a_requests.is_empty() {
+            return String::new();
+        }
+        let actions =
+            serde_json::to_string(&self.a2a_requests).expect("serializing strings cannot fail");
+        let config = if self.config_path.is_empty() {
+            String::new()
+        } else {
+            format!(" --config {}", shell_quote(&self.config_path))
+        };
+        format!(
+            "\n\n# Requests to the dispatcher\n\n\
+You may ask the dispatcher for one of the actions below when the owner's work needs it: \
+`push{config} a2a request <action> [--commit <40 hex>] [--source <lower-case word>] [--hours <1-168>]`. \
+It prints a request id; `push{config} a2a request list` shows the state. Only one request per action can be open. \
+The dispatcher decides and acts; a result never starts a run here.\n\
+The JSON value below lists the Push-configured actions.\n\
+{actions}"
+        )
+    }
+
     fn peers_section(&self) -> String {
         if self.a2a_peers.is_empty() {
             return String::new();

@@ -349,11 +349,17 @@ pub(crate) fn router(
     handler: OwnerHandler,
 ) -> axum::Router {
     let token_hash: Arc<[u8; 32]> = Arc::new(Sha256::digest(settings.token.as_bytes()).into());
+    let runtime = handler.runtime.clone();
     let protected = axum::Router::new()
         .nest(
             RPC_PATH,
             a2a_server::jsonrpc::jsonrpc_router(Arc::new(handler)),
         )
+        // Inside the bearer check: outbox methods first, A2A for the rest.
+        .layer(axum::middleware::from_fn_with_state(
+            runtime,
+            crate::a2a_requests::rpc::route,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             token_hash,
             require_bearer,

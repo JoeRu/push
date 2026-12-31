@@ -128,6 +128,21 @@ pub(crate) async fn run(config_path: &str, command: Command) -> Result<(), CliEr
         Command::A2aRun(_) | Command::A2aStatus(..) | Command::A2aCancel(..) => {
             unreachable!("remote a2a commands are handled before JSON dispatch")
         }
+        Command::A2aRequest(command) => {
+            let cfg = config::Config::load(config_path)
+                .map_err(|error| CliError::configuration("Push configuration is invalid", error))?;
+            let out = crate::a2a_requests::cli(&cfg, &command).map_err(CliError::invalid_input)?;
+            let data = match out {
+                crate::a2a_requests::CliOutput::Created(id) => {
+                    json!({ "id": id, "state": "pending" })
+                }
+                crate::a2a_requests::CliOutput::Dropped(id) => {
+                    json!({ "id": id, "state": "expired", "reason": "dropped" })
+                }
+                crate::a2a_requests::CliOutput::List(rows) => json!({ "requests": rows }),
+            };
+            write_success("a2a request", data)
+        }
         Command::A2aTask(command) => {
             let cfg = config::Config::load(config_path)
                 .map_err(|error| CliError::configuration("Push configuration is invalid", error))?;

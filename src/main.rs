@@ -4,6 +4,7 @@
 
 mod a2a;
 mod a2a_owner;
+mod a2a_requests;
 mod a2a_server;
 mod a2a_tasks;
 mod agent;
@@ -65,6 +66,9 @@ Commands:
   a2a cancel <peer|card-url> <task-id>  Cancel a remote A2A task
   a2a task waiting  Mark the running delegated task as waiting for the owner
   a2a task pr <owner/repo> <number>  Attach a pull request to the delegated task
+  a2a request <action> [--commit <sha>] [--source <word>] [--hours <n>]  Ask the dispatcher for an allowed action
+  a2a request list                   Show open and recent requests
+  a2a request drop <id>              End an open request (owner only)
   a2a peers         List configured remote A2A agents
   a2a serve         Serve the assistant over A2A (opt-in, see [a2a_server])
 
@@ -312,6 +316,28 @@ async fn run_human(args: Args) -> Result<()> {
         Command::A2aRun(_) | Command::A2aStatus(..) | Command::A2aCancel(..) => {
             unreachable!("remote a2a commands are handled in main")
         }
+        Command::A2aRequest(command) => {
+            let cfg =
+                config::Config::load(config_path.as_deref().expect("a2a request has config"))?;
+            let out = a2a_requests::cli(&cfg, &command)?;
+            match out {
+                a2a_requests::CliOutput::Created(id) => println!("{id}"),
+                a2a_requests::CliOutput::Dropped(id) => println!("dropped {id}"),
+                a2a_requests::CliOutput::List(rows) => {
+                    if rows.is_empty() {
+                        println!("No open or recent requests.");
+                    }
+                    for row in rows {
+                        let reason = row.reason.map(|r| format!(" ({r})")).unwrap_or_default();
+                        println!(
+                            "{}  {}  {}{reason}  {}",
+                            row.id, row.action, row.state, row.updated
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }
         Command::A2aTask(command) => {
             let cfg = config::Config::load(config_path.as_deref().expect("a2a task has config"))?;
             let task_id = a2a_owner::agent_task_command(&cfg, &command)?;
@@ -417,6 +443,7 @@ pub(crate) enum Command {
     A2aStatus(a2a::RunOptions, String),
     A2aCancel(a2a::RunOptions, String),
     A2aTask(A2aTaskCommand),
+    A2aRequest(A2aRequestCommand),
     A2aServe,
     A2aPeers,
     DeltaChat(DeltaChatCommand),
@@ -427,6 +454,14 @@ pub(crate) enum Command {
 pub(crate) enum A2aTaskCommand {
     Waiting,
     Pr { repo: String, number: u64 },
+}
+
+/// `push a2a request ...`: the outbox to the dispatcher.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum A2aRequestCommand {
+    Create(a2a_requests::NewRequest),
+    List,
+    Drop(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -467,6 +502,7 @@ impl Command {
                 | Self::Paths
                 | Self::A2aPeers
                 | Self::A2aTask(_)
+                | Self::A2aRequest(_)
                 | Self::Job(
                     JobCommand::Validate
                         | JobCommand::List
@@ -570,6 +606,13 @@ impl Args {
             ["a2a", "cancel", rest @ ..] => {
                 let (opts, task) = a2a::parse_task_args("cancel", rest)?;
                 Command::A2aCancel(opts, task)
+            }
+            ["a2a", "request", "list"] => Command::A2aRequest(A2aRequestCommand::List),
+            ["a2a", "request", "drop", id] => {
+                Command::A2aRequest(A2aRequestCommand::Drop((*id).to_string()))
+            }
+            ["a2a", "request", rest @ ..] => {
+                Command::A2aRequest(A2aRequestCommand::Create(a2a_requests::parse_args(rest)?))
             }
             ["a2a", "task", "waiting"] => Command::A2aTask(A2aTaskCommand::Waiting),
             ["a2a", "task", "pr", repo, number] => Command::A2aTask(A2aTaskCommand::Pr {

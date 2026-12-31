@@ -4371,6 +4371,7 @@ async fn restart_fails_the_running_task_once_and_does_not_run_it_again() {
         delivery: crate::config::A2aDelivery::Owner,
         pr_link_repos: Vec::new(),
         waiting_timeout: None,
+        requests: Vec::new(),
     };
     server.waiting_timeout = Some("1h".to_string());
     let mut cfg = cfg;

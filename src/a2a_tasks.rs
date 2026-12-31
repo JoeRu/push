@@ -131,7 +131,7 @@ pub(crate) fn short_id(task_id: &str) -> &str {
 }
 
 pub(crate) struct TaskDb {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 const COLUMNS: &str = "id, message_id, context_id, state, reason, waiting_marked, pr_repo, \

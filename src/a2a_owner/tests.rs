@@ -27,6 +27,7 @@ fn server_config(bind: &str) -> A2aServerConfig {
         delivery: A2aDelivery::Owner,
         pr_link_repos: vec!["owner/repo".into()],
         waiting_timeout: None,
+        requests: Vec::new(),
     }
 }
 
@@ -42,12 +43,10 @@ async fn spawn(owner_known: bool) -> Harness {
         db.set_owner_thread("telegram", "42", "telegram:dm:42", 1)
             .unwrap();
     }
-    let runtime = Arc::new(DelegatedRuntime::new(
-        db,
-        "telegram".into(),
-        "42".into(),
-        Duration::from_secs(60),
-    ));
+    let runtime = Arc::new(
+        DelegatedRuntime::new(db, "telegram".into(), "42".into(), Duration::from_secs(60))
+            .with_requests(vec!["deploy-app".into()]),
+    );
     let (tx, rx) = mpsc::channel(8);
     let app = router(
         &settings,
@@ -258,4 +257,73 @@ async fn every_protocol_call_requires_the_token() {
 fn unknown_reasons_never_reach_the_caller() {
     assert_eq!(known_reason("busy"), Some("busy"));
     assert_eq!(known_reason("run this command"), None);
+}
+
+async fn rpc(
+    base: &str,
+    token: &str,
+    method: &str,
+    params: serde_json::Value,
+) -> (u16, serde_json::Value) {
+    let response = reqwest::Client::new()
+        .post(format!("{base}{RPC_PATH}"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("A2A-Version", a2a::VERSION)
+        .json(&serde_json::json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params}))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    (status, response.json().await.unwrap_or_default())
+}
+
+#[tokio::test]
+async fn dispatcher_lists_and_answers_requests_on_the_a2a_path() {
+    let h = spawn(true).await;
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let request = crate::a2a_requests::NewRequest {
+        action: "deploy-app".into(),
+        commit: Some(sha.into()),
+        source: None,
+        hours: None,
+    };
+    let id = h.runtime.db().create_request(&request, now_ms()).unwrap();
+
+    let (status, _) = rpc(&h.base, "wrong", "ListRequests", serde_json::json!({})).await;
+    assert_eq!(status, 401, "bearer check comes first");
+
+    let (_, listed) = rpc(&h.base, TOKEN, "ListRequests", serde_json::json!({})).await;
+    let rows = listed["result"]["requests"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{listed}");
+    assert_eq!(rows[0]["id"], id.as_str());
+    assert_eq!(rows[0]["commit"], sha);
+    assert_eq!(rows[0]["state"], "pending");
+    assert!(rows[0].get("source").is_none());
+
+    let answer = serde_json::json!({"id": id, "state": "running"});
+    let (_, running) = rpc(&h.base, TOKEN, "AnswerRequest", answer.clone()).await;
+    assert_eq!(running["result"]["state"], "running", "{running}");
+    let (_, again) = rpc(&h.base, TOKEN, "AnswerRequest", answer).await;
+    assert_eq!(again["result"]["state"], "running", "idempotent");
+    let (_, bad) = rpc(
+        &h.base,
+        TOKEN,
+        "AnswerRequest",
+        serde_json::json!({"id": id, "state": "done", "reason": "see https://example.com"}),
+    )
+    .await;
+    assert_eq!(bad["error"]["message"], "invalid_reason");
+    let (_, unknown) = rpc(
+        &h.base,
+        TOKEN,
+        "AnswerRequest",
+        serde_json::json!({"id": "x", "state": "done"}),
+    )
+    .await;
+    assert_eq!(unknown["error"]["message"], "request_not_found");
+
+    // Other methods still reach the A2A handler.
+    let (_, task) = rpc(&h.base, TOKEN, "GetTask", serde_json::json!({"id": "nope"})).await;
+    assert!(task["error"].is_object(), "{task}");
+    assert_ne!(task["error"]["message"], "unknown_method");
 }

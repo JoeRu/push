@@ -208,12 +208,15 @@ impl GatewayGroup {
         if interrupted > 0 {
             warn!("a2a: {interrupted} delegated task(s) were interrupted by a restart and marked failed");
         }
-        let runtime = Arc::new(delegated::DelegatedRuntime::new(
-            db,
-            destination.channel.clone(),
-            destination.target.clone(),
-            server.waiting_timeout_dur()?,
-        ));
+        let runtime = Arc::new(
+            delegated::DelegatedRuntime::new(
+                db,
+                destination.channel.clone(),
+                destination.target.clone(),
+                server.waiting_timeout_dur()?,
+            )
+            .with_requests(server.requests.clone()),
+        );
         let (commands, receiver) = mpsc::channel(QUEUE_DEPTH);
         let mut receiver = Some(receiver);
         for gateway in &mut self.gateways {

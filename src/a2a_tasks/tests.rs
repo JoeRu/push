@@ -182,7 +182,7 @@ fn schema_14_database_keeps_history_after_upgrade() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 15);
+    assert_eq!(version, 16);
     let kept: String = conn
         .query_row(
             "SELECT content FROM messages WHERE channel_event_id = 'evt-1'",

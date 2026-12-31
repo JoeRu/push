@@ -75,6 +75,10 @@ pub struct A2aServerConfig {
     /// How long a delegated task may wait for the owner. Defaults to 24h.
     #[serde(default)]
     pub waiting_timeout: Option<String>,
+    /// Outbox: actions the assistant may request from its dispatcher.
+    /// Empty (default) turns the outbox off. Needs `delivery = "owner"`.
+    #[serde(default)]
+    pub requests: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
@@ -110,6 +114,14 @@ impl A2aServerConfig {
             }
         }
         self.waiting_timeout_dur()?;
+        for action in &self.requests {
+            if !crate::a2a_requests::is_action(action) {
+                bail!("[a2a_server] requests entry {action:?} must be 1 to 40 of a-z, 0-9 and -");
+            }
+        }
+        if !self.requests.is_empty() && self.delivery != A2aDelivery::Owner {
+            bail!("[a2a_server] requests needs delivery = \"owner\"");
+        }
         if self.delivery == A2aDelivery::Owner {
             if !has_primary_delivery {
                 bail!("[a2a_server] delivery = \"owner\" needs [primary_delivery]");

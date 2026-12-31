@@ -32,6 +32,8 @@ pub(crate) struct DelegatedRuntime {
     pub(crate) owner_channel: String,
     pub(crate) owner_target: String,
     pub(crate) waiting_timeout: Duration,
+    /// Allowed outbox actions; empty = outbox off.
+    pub(crate) requests: Vec<String>,
 }
 
 /// Fixed text in front of the caller's prompt. It tells the agent where the
@@ -66,7 +68,13 @@ impl DelegatedRuntime {
             owner_channel,
             owner_target,
             waiting_timeout,
+            requests: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_requests(mut self, requests: Vec<String>) -> Self {
+        self.requests = requests;
+        self
     }
 
     pub(crate) fn db(&self) -> std::sync::MutexGuard<'_, TaskDb> {
@@ -208,11 +216,35 @@ pub(crate) async fn maintain<F, Fut>(
             if let Err(error) = db.prune(now) {
                 warn!("a2a: pruning old tasks failed: {error:#}");
             }
+            if let Err(error) = db.expire_pending_requests(now) {
+                warn!("a2a: outbox timeout check failed: {error:#}");
+            }
             db.pending_notices().unwrap_or_else(|error| {
                 warn!("a2a: reading pending notices failed: {error:#}");
                 Vec::new()
             })
         };
+        let request_notices = if runtime.requests.is_empty() {
+            Vec::new()
+        } else {
+            runtime
+                .db()
+                .request_notices(&runtime.requests)
+                .unwrap_or_else(|error| {
+                    warn!("a2a: reading outbox notices failed: {error:#}");
+                    Vec::new()
+                })
+        };
+        for notice in request_notices {
+            if send_notice(notice.text.clone()).await {
+                if let Err(error) = runtime.db().clear_request_notice(&notice.id, notice.kind) {
+                    warn!("a2a: clearing outbox notice failed: {error:#}");
+                }
+            } else {
+                warn!("a2a: outbox notice not delivered; will retry");
+                break;
+            }
+        }
         for (task_id, notice) in notices {
             if send_notice(notice.text(&task_id)).await {
                 if let Err(error) = runtime.db().clear_notice(&task_id) {

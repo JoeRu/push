@@ -347,6 +347,7 @@ Optional. With the default `delivery = "caller"` it is used only by
 | `[a2a_server] delivery` | `"caller"` | `"caller"`: the reply goes back to the caller (`push a2a serve`). `"owner"`: the reply goes to your primary chat and the caller sees only the task state |
 | `[a2a_server] pr_link_repos` | `[]` | `owner/repo` slugs on GitHub for which the server may report a pull request link |
 | `[a2a_server] waiting_timeout` | `"24h"` | How long a delegated task may wait for your answer before it fails |
+| `[a2a_server] requests` | `[]` | Actions the assistant may request from its dispatcher; empty turns the [outbox](#requests-to-the-dispatcher) off. Needs `delivery = "owner"` |
 
 Push validates that runtime state, locks, external config files, and job work
 directories do not overlap in unsafe ways.
@@ -496,6 +497,59 @@ and the task stays `working` until then.
 Tasks are stored in `push.db`. A task that a restart interrupts becomes
 `failed` with reason `interrupted`, you get one notice, and Push never starts it
 again by itself. Finished tasks stay queryable for 30 days.
+
+## Requests to the dispatcher
+
+The outbox lets your assistant ask the agent that sends it delegated tasks
+(the dispatcher) for something it may not do itself, such as a deploy. Push
+only records the request and tells you; the dispatcher decides and acts.
+
+```toml
+[a2a_server]
+delivery = "owner"
+requests = ["deploy-app", "logs-app"]
+```
+
+The agent runs `push a2a request <action>` with optional fields:
+
+| Field | Format |
+|---|---|
+| `--commit` | exactly 40 lower-case hex digits |
+| `--source` | 1 to 20 lower-case letters |
+| `--hours` | 1 to 168, a parameter passed to the dispatcher, for example "logs of the last N hours" |
+
+There is no free text. At most one request per action is open at a time, so
+a second action (for example one that ends the first) can be requested while
+the first runs.
+
+The dispatcher uses the same listener, path, and bearer token as for tasks,
+with two JSON-RPC methods:
+
+- `ListRequests {"include_final": false}` returns up to 50 requests, newest
+  first: `id`, `action`, `commit`, `source`, `hours`, `state`, `reason`,
+  `created`, `updated` (RFC 3339, UTC). By default only open ones; with
+  `include_final: true` also those finished in the last 7 days.
+- `AnswerRequest {"id", "state", "reason"}` sets the state. Setting the
+  current state again succeeds; a final state never changes. Errors come back
+  as a JSON-RPC error whose `message` is `request_not_found`,
+  `invalid_state`, `invalid_reason`, `request_final`, or `invalid_transition`.
+
+States: `pending` (new), `asked`, `running`, and the final `declined`,
+`done`, `failed`, `expired`, `refused`. From `running` only `done`, `failed`,
+`expired`, or `refused` are allowed. Reasons: `not_allowed`, `invalid`,
+`limit`, `outdated`, `timeout`, `dropped`, `owner_declined`,
+`dispatcher_error`, `action_failed`.
+
+You get one chat notice for each new request and each final state. A final
+state starts no agent run; if there is work for the assistant, the dispatcher
+sends a normal delegated task. A request still `pending` after 24 hours
+becomes `expired` (`timeout`). Push never expires `asked` or `running`
+requests, because the action may really be running; if the dispatcher is gone
+for good, end one with `push a2a request drop <id>`.
+
+Every value is checked again before it is listed or shown, because the agent
+can write to `push.db`. Rows that fail are left out, and the log records only
+how many.
 
 ## Complete example
 
