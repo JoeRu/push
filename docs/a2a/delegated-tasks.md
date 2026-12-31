@@ -187,15 +187,84 @@ keeps polling and reports `waiting` on the way.
 Builds of this branch report `0.11.0-a2a.N`, which sorts above release 0.10.0
 and is clearly not a release.
 
-## Later: outbox (draft, not part of this step)
+## Outbox: requests to the dispatcher (proposal, not built)
 
-Requests in the other direction, for example "deploy commit X". The agent
-files a typed form with a CLI command (an action plus named fields; allowed
-actions and field formats come from the config). The holder of the server
-token can list open requests and set their state (declined, running, done,
-failed) over the same listener. The assistant never opens a connection for
-this, and state changes are shown in the chat. Confirmations and the actual
-deploy are outside Push.
+A project bot asks its dispatcher for something it may not do itself, for
+example a deploy. Push only records the request and its state; the dispatcher
+decides and acts. No free text anywhere.
+
+### Configuration
+
+```toml
+[a2a_server]
+delivery = "owner"                 # required
+requests = ["deploy-app", "logs-app"]  # allowed actions; empty or absent = off
+```
+
+When `requests` is set, the system prompt tells the agent about the command
+and lists the allowed actions.
+
+### Agent side
+
+`push a2a request <action> [--commit <sha>] [--source <word>] [--hours <n>]`
+stores a request and prints its id. `push a2a request list` shows the state.
+It works in chat turns and in delegated tasks.
+
+| Field | Format |
+|---|---|
+| action | `[a-z0-9-]{1,40}`, must be in `requests` |
+| commit | exactly 40 lower-case hex digits |
+| source | `[a-z]{1,20}` |
+| hours | 1 to 168. A parameter of the request (for example "logs of the last N hours"), passed through to the dispatcher. No default |
+
+At most one open request per action.
+
+`push a2a request drop <id>` is for the owner on the command line (not
+mentioned to the agent): the request becomes `expired` with reason `dropped`.
+This is the way out if the dispatcher is gone for good.
+
+### Dispatcher side
+
+Same listener, same bearer token, same path `POST /a2a`. A small dispatcher in
+front of the A2A handler routes these two JSON-RPC methods to Push and
+everything else unchanged to A2A.
+
+- `ListRequests {"include_final"?: bool}`: open requests by default; with
+  `include_final`, also finished ones from the last 7 days. At most 50, newest
+  first. Each row: `id` (UUID), `action`, `commit?`, `source?`, `hours?`,
+  `state`, `created`, `updated` (RFC 3339 UTC).
+- `AnswerRequest {"id", "state", "reason"?}`. Idempotent: setting the current
+  state again succeeds. A final state never changes. An unknown id or a
+  forbidden transition is an error with a fixed code.
+
+Every row is checked again on output (action allowed, field formats, state).
+Rows that fail are dropped, with one warning in the log giving only the count.
+
+### States
+
+`pending` (new), `asked`, `running`; final: `declined`, `done`, `failed`,
+`expired`, `refused`.
+
+| From | To |
+|---|---|
+| pending | asked, running, declined, refused, done, failed, expired |
+| asked | running, declined, refused, done, failed, expired |
+| running | done, failed, expired, refused |
+
+A request still `pending` after 24 hours becomes `expired` (reason `timeout`).
+Push never expires `asked` or `running`: a deploy may really be running, so the
+dispatcher ends those.
+
+Reasons (fixed): `not_allowed`, `invalid`, `limit`, `outdated` (the commit is
+no longer the head), `timeout`, `dropped`, `owner_declined`,
+`dispatcher_error`, `action_failed`.
+
+### Owner and restarts
+
+The owner gets one fixed chat notice for each new request and each final
+state, with the fields. A final state starts no agent run; if the bot has
+work to do, the dispatcher sends a normal delegated task. Requests are stored
+in `push.db` (schema 16) and survive restarts.
 
 ## Tests
 
