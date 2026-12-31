@@ -345,6 +345,8 @@ impl GatewayGroup {
         for task in a2a_tasks {
             let _ = task.await;
         }
+        // Runs aborted at shutdown are still ending their processes.
+        crate::process_guard::wait_for_terminations().await;
         match scheduler.await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => error!("job scheduler stopped: {error:#}"),

@@ -25,6 +25,7 @@ mod jobs;
 mod markdown;
 mod paths;
 mod pi;
+mod process_guard;
 mod prompt;
 mod restart;
 mod slack;

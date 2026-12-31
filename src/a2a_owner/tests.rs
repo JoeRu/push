@@ -211,7 +211,11 @@ async fn cancel_running_task_signals_the_worker() {
     assert!(h.runtime.start(&task_id));
     let stop = h.runtime.cancel_handle(&task_id);
     let canceled = client::task_op(&task_opts(&h.base), &task_id, true).await;
-    assert_eq!(canceled.state, Some("canceled"));
+    assert_eq!(
+        canceled.state,
+        Some("working"),
+        "canceled only once the run ended"
+    );
     tokio::time::timeout(Duration::from_secs(1), stop.notified())
         .await
         .expect("running task is told to stop");

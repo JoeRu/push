@@ -68,7 +68,7 @@ impl Runner {
                 })?;
                 let write_result = stdin.write_all(&prompt).await;
                 drop(stdin);
-                let output = child.wait_with_output().await?;
+                let output = crate::process_guard::wait(child).await?;
                 if output.status.success() {
                     write_result?;
                 }
@@ -150,7 +150,7 @@ impl Runner {
             cmd.arg(attachment);
         }
         cmd.current_dir(req.work_dir);
-        cmd.kill_on_drop(true);
+        crate::process_guard::prepare(&mut cmd);
         cmd.stdin(Stdio::piped());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());

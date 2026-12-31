@@ -91,8 +91,8 @@ impl Runner {
             .map_err(|error| RunError::Failed(format!("prepare Codex output: {error}")))?;
         let out_path = output_file.path.as_path();
         let attempt = crate::agent::output_with_retry(|| {
-            let mut cmd = self.command(&req, out_path, mode);
-            async move { cmd.output().await }
+            let cmd = self.command(&req, out_path, mode);
+            async move { crate::process_guard::output(cmd).await }
         });
         let out = match tokio::time::timeout(timeout, attempt).await {
             Err(_) => return Err(RunError::Timeout),
@@ -205,7 +205,7 @@ impl Runner {
             cmd.arg(req.session_id).arg(req.prompt);
         }
         cmd.current_dir(req.work_dir);
-        cmd.kill_on_drop(true);
+        crate::process_guard::prepare(&mut cmd);
         cmd
     }
 }

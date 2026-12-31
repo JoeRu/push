@@ -336,25 +336,22 @@ impl TaskDb {
     }
 
     /// Cancels a task. Returns the task as it was before, or `None` if unknown.
-    /// A queued or waiting task gets an owner notice; a running one is stopped
-    /// by the caller of this function and the stop reply is the notice.
+    /// A queued or waiting task becomes `canceled` at once, with an owner
+    /// notice. A running task is left `working`: the caller of this function
+    /// stops the run, and the worker marks it `canceled` only after the agent's
+    /// processes have ended. The stop reply in the chat is the notice.
     pub(crate) fn cancel(&self, id: &str, now_ms: i64) -> Result<Option<TaskRow>> {
         let Some(before) = self.get(id)? else {
             return Ok(None);
         };
-        if before.state.is_active() {
-            let running = before.state == TaskState::Working && before.started_ms.is_some();
-            let notice = if running {
-                0
-            } else {
-                Notice::Canceled.as_i64()
-            };
+        let running = before.state == TaskState::Working && before.started_ms.is_some();
+        if before.state.is_active() && !running {
             self.conn.execute(
                 "UPDATE a2a_tasks
                     SET state = 'canceled', reason = NULL, waiting_marked = 0,
                         owner_notice_pending = ?3, updated_ms = ?2
                   WHERE id = ?1 AND state IN ('working', 'waiting')",
-                params![id, now_ms, notice],
+                params![id, now_ms, Notice::Canceled.as_i64()],
             )?;
         }
         Ok(Some(before))

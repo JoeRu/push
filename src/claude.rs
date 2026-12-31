@@ -78,7 +78,7 @@ impl Runner {
             let stream_input = stream_input.clone();
             async move {
                 let Some(input) = stream_input else {
-                    return cmd.output().await;
+                    return crate::process_guard::output(cmd).await;
                 };
                 let mut child = cmd.spawn()?;
                 let mut stdin = child.stdin.take().ok_or_else(|| {
@@ -89,7 +89,8 @@ impl Runner {
                     drop(stdin);
                     result
                 };
-                let (write_result, output) = tokio::join!(write_input, child.wait_with_output());
+                let (write_result, output) =
+                    tokio::join!(write_input, crate::process_guard::wait(child));
                 let output = output?;
                 if output.status.success() {
                     write_result?;
@@ -146,7 +147,7 @@ impl Runner {
             cmd.arg("--append-system-prompt").arg(req.instructions);
         }
         cmd.current_dir(req.work_dir);
-        cmd.kill_on_drop(true);
+        crate::process_guard::prepare(&mut cmd);
         cmd
     }
 

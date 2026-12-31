@@ -482,7 +482,12 @@ finishes; then it becomes `completed`, or `waiting` again if the agent marks it
 again. After `waiting_timeout` it fails with `timeout` and you get one notice.
 
 Canceling (`push a2a cancel`): a queued task never starts, a running one is
-stopped, and a waiting one ends. You get one fixed notice in the chat.
+stopped, and a waiting one ends. You get one fixed notice in the chat. Stopping
+a run sends the agent SIGTERM so it can end its own commands; whatever it
+started is killed after 5 seconds, including commands in their own session. A
+running task reports `canceled` only once those processes are gone, so right
+after `push a2a cancel` it may still show `working` for a few seconds. The same
+applies to `/stop`, `run_timeout`, and shutdown, also for chat turns and jobs.
 
 A task counts as `completed` only once its reply reached your chat. If the
 chat cannot be reached, Push keeps retrying the delivery like any chat reply,

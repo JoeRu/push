@@ -109,14 +109,16 @@ fn cancel_queued_running_and_waiting() {
     admit(&mut db, "r", "m2", 4);
     db.mark_started("r", 5).unwrap();
     db.cancel("r", 6).unwrap();
-    assert_eq!(db.get("r").unwrap().unwrap().state, TaskState::Canceled);
+    assert_eq!(
+        db.get("r").unwrap().unwrap().state,
+        TaskState::Working,
+        "running: canceled only after the processes ended"
+    );
     assert!(
         db.pending_notices().unwrap().is_empty(),
         "running: the stop reply is the notice"
     );
-    assert!(!db
-        .finish("r", TaskState::Failed, Some(reason::AGENT_ERROR), 7)
-        .unwrap());
+    assert!(db.finish("r", TaskState::Canceled, None, 7).unwrap());
     assert!(db.cancel("missing", 8).unwrap().is_none());
 }
 
